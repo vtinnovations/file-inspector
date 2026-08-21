@@ -1,0 +1,337 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\SelectionSummary;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var SelectionSummary $summary */
+$summary      = $this->summary;
+$invalidPaths = $this->invalidPaths ?? [];
+
+$moduleUrl   = $this->moduleUrl   ?? '';
+$activeNav   = $this->activeNav   ?? 'module';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl    = $this->minifyUrl    ?? ($moduleUrl . '&view=minify');
+$imagesUrl    = $this->imagesUrl    ?? ($moduleUrl . '&view=images');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'    => [$minifyUrl,    $L['nav_minify']    ?? '🗜 Minify'],
+    'images'    => [$imagesUrl,    $L['nav_images']    ?? '🖼 Optimize Images'],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $L['nav_bin'] ?? '🗑 Bin'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+/* Design tokens (the --fi-* palette) and shared components come from the
+   be_file_inspector_styles partial above. Only page-specific styles
+   live below so the status colours never drift from the other pages. */
+
+/* ── Animations (uffFadeUp/uffFadeIn/uffPulse come from the shared partial) ── */
+@keyframes uffBounce  { 0%{transform:scale(.8);opacity:0} 60%{transform:scale(1.05);opacity:1} 100%{transform:scale(1)} }
+
+/* ── Layout ──────────────────────────────────────────────────────────────── */
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 900px; margin: 0 auto; }
+h2.sub_headline { max-width: 900px; margin-left: auto; margin-right: auto; }
+
+/* ── Danger zone header ──────────────────────────────────────────────────── */
+.fi-danger-zone {
+    background: linear-gradient(135deg, var(--fi-danger-bg), color-mix(in srgb, var(--fi-danger-bg) 60%, var(--fi-surface)));
+    border: 2px solid var(--fi-danger-border);
+    border-radius: var(--fi-radius);
+    padding: 20px 24px;
+    margin-bottom: 20px;
+    display: flex; align-items: flex-start; gap: 16px;
+    animation: uffFadeUp 0.4s ease;
+}
+.fi-danger-icon {
+    font-size: 2.5em; flex-shrink: 0;
+    animation: uffBounce 0.6s ease;
+}
+.fi-danger-title {
+    font-size: 1.2em; font-weight: 700;
+    color: var(--fi-danger-text); margin-bottom: 6px;
+}
+.fi-danger-msg { font-size: 0.9em; color: var(--fi-text-muted); line-height: 1.6; }
+
+/* ── Stats row ───────────────────────────────────────────────────────────── */
+.fi-cfm-stats { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+.fi-cfm-stat {
+    flex: 1 1 120px;
+    padding: 14px 16px;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    opacity: 0; animation: uffFadeUp 0.4s ease forwards;
+}
+.fi-cfm-stat:nth-child(1) { animation-delay: 0ms; }
+.fi-cfm-stat:nth-child(2) { animation-delay: 80ms; }
+.fi-cfm-stat:nth-child(3) { animation-delay: 160ms; }
+.fi-cfm-stat-value { font-size: 1.7em; font-weight: 700; margin-bottom: 3px; }
+.fi-cfm-stat-label { font-size: 0.75em; color: var(--fi-text-muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 500; }
+.fi-cfm-stat--files  .fi-cfm-stat-value { color: var(--fi-danger-dot); }
+.fi-cfm-stat--size   .fi-cfm-stat-value { color: var(--fi-warn-dot); }
+.fi-cfm-stat--unsafe .fi-cfm-stat-value { color: var(--fi-warn-dot); }
+
+/* ── Warning for uncertain files ─────────────────────────────────────────── */
+.fi-uncertain-warn {
+    display: flex; align-items: flex-start; gap: 12px;
+    padding: 12px 16px;
+    background: var(--fi-warn-bg);
+    border: 1px solid var(--fi-warn-border);
+    border-left: 4px solid var(--fi-warn-dot);
+    border-radius: var(--fi-radius);
+    margin-bottom: 16px;
+    font-size: 0.88em; color: var(--fi-warn-text);
+    animation: uffFadeIn 0.4s 0.2s ease both;
+}
+.fi-uncertain-pulse { animation: uffPulse 1.8s ease infinite; font-size: 1.3em; }
+
+/* ── File list ───────────────────────────────────────────────────────────── */
+.fi-cfm-table-wrap {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    overflow: hidden; margin-bottom: 20px;
+    box-shadow: var(--fi-shadow-sm);
+    animation: uffFadeIn 0.45s 0.15s ease both;
+}
+.fi-cfm-table { width: 100%; border-collapse: collapse; font-size: 0.88em; }
+.fi-cfm-table thead tr {
+    background: var(--fi-surface-2);
+    border-bottom: 2px solid var(--fi-border);
+}
+.fi-cfm-table th {
+    padding: 9px 12px; text-align: left;
+    font-size: 0.76em; font-weight: 600; text-transform: uppercase;
+    letter-spacing: 0.07em; color: var(--fi-text-muted); white-space: nowrap;
+}
+.fi-cfm-table th.num { text-align: right; }
+.fi-cfm-table tbody tr {
+    border-bottom: 1px solid var(--fi-border);
+    transition: background var(--fi-transition);
+}
+.fi-cfm-table tbody tr:last-child { border-bottom: none; }
+.fi-cfm-table tbody tr:hover { background: var(--fi-surface-2); }
+.fi-cfm-table tbody tr.uncertain-row {
+    background: color-mix(in srgb, var(--fi-warn-bg) 70%, var(--fi-surface));
+}
+.fi-cfm-table td { padding: 9px 12px; color: var(--fi-text); vertical-align: middle; }
+.fi-cfm-table td.num { text-align: right; color: var(--fi-text-muted); white-space: nowrap; }
+.fi-path-mono {
+    font-family: ui-monospace, 'Cascadia Code', 'Source Code Pro', monospace;
+    font-size: 0.9em; word-break: break-all;
+}
+
+/* ── Invalid paths notice ─────────────────────────────────────────────────── */
+.fi-invalid-box {
+    padding: 12px 16px;
+    background: var(--fi-warn-bg); border: 1px solid var(--fi-warn-border);
+    border-radius: var(--fi-radius);
+    font-size: 0.85em; color: var(--fi-warn-text); margin-bottom: 16px;
+    animation: uffFadeIn 0.4s ease;
+}
+.fi-invalid-box ul { margin: 6px 0 0 16px; }
+.fi-invalid-box li {
+    font-family: ui-monospace, 'Source Code Pro', monospace;
+    font-size: 0.9em; margin-bottom: 2px;
+}
+
+/* ── Action bar ──────────────────────────────────────────────────────────── */
+.fi-action-bar {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 10px; padding: 14px 16px;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm);
+    animation: uffFadeUp 0.4s 0.3s ease both;
+}
+.fi-action-note { font-size: 0.82em; color: var(--fi-text-muted); max-width: 380px; line-height: 1.5; }
+.fi-action-note code {
+    font-family: ui-monospace, 'Source Code Pro', monospace;
+    font-size: 0.9em; padding: 1px 4px;
+    background: var(--fi-surface-2); border: 1px solid var(--fi-border);
+    border-radius: 3px;
+}
+
+.fi-btns { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+
+/* ── Confirmation checkbox ────────────────────────────────────────────────── */
+.fi-cfm-check-wrap {
+    display: flex; align-items: center; gap: 10px;
+    padding: 12px 16px;
+    background: color-mix(in srgb, var(--fi-danger-bg) 50%, var(--fi-surface));
+    border: 1px solid var(--fi-danger-border);
+    border-radius: var(--fi-radius);
+    margin-bottom: 12px;
+    font-size: 0.88em; color: var(--fi-danger-text);
+    animation: uffFadeIn 0.4s 0.25s ease both;
+    cursor: pointer;
+}
+.fi-cfm-check-wrap input[type="checkbox"] {
+    width: 17px; height: 17px; accent-color: var(--fi-danger-dot);
+    flex-shrink: 0; cursor: pointer;
+}
+
+@media (max-width: 540px) {
+    .fi-cfm-stats { flex-direction: column; }
+    .fi-danger-zone { flex-direction: column; }
+    .fi-action-bar { flex-direction: column; align-items: stretch; }
+    .fi-btns { justify-content: flex-end; }
+}
+</style>
+
+<!-- ── Header buttons ─────────────────────────────────────────────────────── -->
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<h2 class="sub_headline"><?= $L['confirm_page_title'] ?></h2>
+
+<div class="fi-wrap">
+
+    <div class="fi-danger-zone">
+        <span class="fi-danger-icon">🗑️</span>
+        <div>
+            <div class="fi-danger-title"><?= $L['confirm_danger_title'] ?></div>
+            <p class="fi-danger-msg">
+                <?= sprintf(
+                    $L['confirm_danger_msg'],
+                    $summary->totalCount,
+                    $summary->totalCount !== 1 ? $L['files'] : $L['file'],
+                    System::getReadableSize($summary->totalBytes)
+                ) ?>
+            </p>
+        </div>
+    </div>
+
+    <div class="fi-cfm-stats">
+        <div class="fi-cfm-stat fi-cfm-stat--files">
+            <div class="fi-cfm-stat-value"><?= $summary->totalCount ?></div>
+            <div class="fi-cfm-stat-label"><?= $L['confirm_stat_files'] ?></div>
+        </div>
+        <div class="fi-cfm-stat fi-cfm-stat--size">
+            <div class="fi-cfm-stat-value"><?= System::getReadableSize($summary->totalBytes) ?></div>
+            <div class="fi-cfm-stat-label"><?= $L['confirm_stat_size'] ?></div>
+        </div>
+        <?php if ($summary->uncertainCount > 0): ?>
+        <div class="fi-cfm-stat fi-cfm-stat--unsafe">
+            <div class="fi-cfm-stat-value"><?= $summary->uncertainCount ?></div>
+            <div class="fi-cfm-stat-label"><?= $L['confirm_stat_uncertain'] ?></div>
+        </div>
+        <?php endif; ?>
+    </div>
+
+    <?php if ($summary->uncertainCount > 0): ?>
+    <div class="fi-uncertain-warn">
+        <span class="fi-uncertain-pulse">⚠️</span>
+        <div>
+            <?= sprintf(
+                $L['confirm_warning_uncertain'],
+                $summary->uncertainCount,
+                $summary->uncertainCount !== 1 ? $L['files'] : $L['file']
+            ) ?>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <?php if ([] !== $invalidPaths): ?>
+    <div class="fi-invalid-box">
+        <strong><?= sprintf($L['confirm_excluded_notice'], count($invalidPaths)) ?></strong>
+        <?= $L['confirm_excluded_reason'] ?>
+        <ul>
+            <?php foreach ($invalidPaths as $p): ?>
+            <li><?= htmlspecialchars($p) ?></li>
+            <?php endforeach; ?>
+        </ul>
+    </div>
+    <?php endif; ?>
+
+    <div class="fi-cfm-table-wrap">
+        <table class="fi-cfm-table">
+            <thead>
+                <tr>
+                    <th><?= $L['confirm_th_path'] ?></th>
+                    <th class="num"><?= $L['confirm_th_size'] ?></th>
+                    <th><?= $L['confirm_th_status'] ?></th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($summary->files as $file): ?>
+                <?php $isUncertain = ($file['status'] === 'UNCERTAIN'); ?>
+                <tr class="<?= $isUncertain ? 'uncertain-row' : '' ?>">
+                    <td><span class="fi-path-mono"><?= htmlspecialchars($file['path']) ?></span></td>
+                    <td class="num"><?= System::getReadableSize($file['size']) ?></td>
+                    <td>
+                        <?php if ($isUncertain): ?>
+                        <span class="fi-badge fi-badge--uncertain">
+                            <span class="fi-badge-dot"></span><?= $L['confirm_badge_uncertain'] ?>
+                        </span>
+                        <?php else: ?>
+                        <span class="fi-badge fi-badge--unreferenced">
+                            <span class="fi-badge-dot"></span><?= $L['confirm_badge_no_refs'] ?>
+                        </span>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+
+    <form method="post" action="<?= htmlspecialchars($this->moduleUrl) ?>" id="fi-delete-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($this->csrfToken) ?>">
+        <input type="hidden" name="fi_action" value="fi_delete">
+
+        <?php foreach ($summary->files as $file): ?>
+        <input type="hidden"
+               name="fi_sel[<?= htmlspecialchars($file['path']) ?>]"
+               value="<?= htmlspecialchars($file['status']) ?>">
+        <?php endforeach; ?>
+
+        <label class="fi-cfm-check-wrap">
+            <input type="checkbox" id="fi-cfm-agree">
+            <?= $L['confirm_checkbox_label'] ?>
+        </label>
+
+        <div class="fi-action-bar">
+            <p class="fi-action-note"><?= $L['confirm_log_notice'] ?></p>
+            <div class="fi-btns">
+                <button type="submit" class="fi-btn fi-btn-delete" id="fi-submit-btn" disabled>
+                    <?= sprintf($L['confirm_btn_delete'], $summary->totalCount, $summary->totalCount !== 1 ? $L['files'] : $L['file']) ?>
+                </button>
+            </div>
+        </div>
+    </form>
+
+</div>
+
+<script>
+(function () {
+    var cb  = document.getElementById('fi-cfm-agree');
+    var btn = document.getElementById('fi-submit-btn');
+    if (!cb || !btn) return;
+    cb.addEventListener('change', function () { btn.disabled = !cb.checked; });
+}());
+</script>

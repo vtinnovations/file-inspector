@@ -1,0 +1,36 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Message;
+
+/*
+ * Shared flash-message outlet for every page of this module.
+ *
+ * Contao stores Message::add*() entries in the session flash bag and only clears
+ * them when something calls Message::generate() for the same scope. DataContainer
+ * driven modules do that inside showAll(); a custom BackendModule has to do it
+ * itself. Without this outlet a confirmation raised here — "1 file(s) deleted
+ * successfully" — stays in the session and surfaces on whatever backend page the
+ * operator opens next (Files, Articles, the dashboard) instead of on our own page.
+ *
+ * Insert right after the #tl_buttons nav on every template of this module:
+ *   <?php $this->insert('be_file_inspector_messages'); ?
+ *
+ * Must run at render time, not from the module's compile(): handlers that render
+ * inline (rather than redirecting) add their messages after compile() has already
+ * finished, and those would otherwise be missed and leak to the next page.
+ */
+
+$fiMessages = Message::generate();
+?>
+<?php if ('' !== $fiMessages): ?>
+<div class="fi-messages"><?= $fiMessages ?></div>
+<?php endif; ?>

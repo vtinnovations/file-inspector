@@ -1,0 +1,651 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\ScanMetadata;
+use Vtinnovations\FileInspector\Dto\ScanRecord;
+use Vtinnovations\FileInspector\Enum\ScanMode;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var ScanRecord       $record          */
+/** @var ScanMetadata|null $metadata        */
+/** @var bool             $hasResults       */
+/** @var array|null       $currentSettings  */
+$record          = $this->record;
+$metadata        = $this->metadata ?? null;
+$moduleUrl       = $this->moduleUrl ?? '';
+$scanUrl         = $this->scanUrl ?? '';
+$settingsUrl     = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$hasResults      = $this->hasResults ?? false;
+$currentSettings = $this->currentSettings ?? null;
+
+$historyUrl = $moduleUrl . '&view=history';
+$resultsUrl = $moduleUrl . '&view=scan&id=' . $record->id;
+$usageUrl   = $moduleUrl . '&view=usage&scan=' . $record->id;
+
+$activeNav    = $this->activeNav ?? 'history';
+$navUsageUrl  = $this->usageUrl  ?? ($moduleUrl . '&view=usage');
+$navMinifyUrl = $this->minifyUrl ?? ($moduleUrl . '&view=minify');
+$navImagesUrl = $this->imagesUrl ?? ($moduleUrl . '&view=images');
+$licenseUrl   = $this->licenseUrl ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,     $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$navUsageUrl,   $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'   => [$navMinifyUrl,  $L['nav_minify']   ?? '🗜 Minify'],
+    'images'   => [$navImagesUrl,  $L['nav_images']   ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,    $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl,   $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,    $L['nav_license']  ?? '🔑 Licence'],
+];
+
+$durationSec    = $record->durationMs / 1000;
+$modeCls        = $record->mode === ScanMode::Deep ? 'fi-mode-badge--deep' : 'fi-mode-badge--normal';
+$modeIcon       = $record->mode === ScanMode::Deep ? '🔬' : '⚡';
+$finishedAtTs   = $record->createdAt->getTimestamp() + (int) round($record->durationMs / 1000);
+$savingsReadable = $record->unreferencedBytes > 0 ? System::getReadableSize($record->unreferencedBytes) : null;
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+/* ── Detail-page tokens (supplement the shared partial, which already
+   defines the --fi-mode-normal-*/--fi-mode-deep-* scan-mode tokens) ── */
+:root {
+    --fi-skip-text: #6b21a8; --fi-skip-bg: #faf5ff; --fi-skip-border: #e9d5ff; --fi-skip-dot: #a855f7;
+    --fi-savings-text: #065f46; --fi-savings-bg: #ecfdf5; --fi-savings-border: #6ee7b7;
+}
+@media (prefers-color-scheme: dark) { :root {
+    --fi-skip-text: #d8b4fe; --fi-skip-bg: rgba(168,85,247,0.12); --fi-skip-border: rgba(168,85,247,0.3);
+    --fi-savings-text: #6ee7b7; --fi-savings-bg: rgba(16,185,129,0.12); --fi-savings-border: rgba(16,185,129,0.3);
+}}
+html[data-color-scheme="dark"] {
+    --fi-skip-text: #d8b4fe; --fi-skip-bg: rgba(168,85,247,0.12); --fi-skip-border: rgba(168,85,247,0.3);
+    --fi-savings-text: #6ee7b7; --fi-savings-bg: rgba(16,185,129,0.12); --fi-savings-border: rgba(16,185,129,0.3);
+}
+html[data-color-scheme="light"] {
+    --fi-skip-text: #6b21a8; --fi-skip-bg: #faf5ff; --fi-skip-border: #e9d5ff;
+    --fi-savings-text: #065f46; --fi-savings-bg: #ecfdf5; --fi-savings-border: #6ee7b7;
+}
+
+/* ── Detail-page keyframes ── */
+@keyframes uffCountUp {
+    from { opacity:0; transform:translateY(8px); }
+    to   { opacity:1; transform:translateY(0); }
+}
+
+/* ── Wrapper ──────────────────────────────────────────────────────────── */
+.fi-detail-wrap {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 20px 0 32px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: var(--fi-text);
+    animation: uffFadeIn 0.3s ease;
+}
+
+/* ── Page header ─────────────────────────────────────────────────────── */
+.fi-dh {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 28px;
+    flex-wrap: wrap;
+}
+.fi-dh-left { flex: 1 1 auto; }
+.fi-dh-title {
+    font-size: 1.5rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 0 0 6px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.fi-dh-sub {
+    font-size: 0.85rem;
+    color: var(--fi-text-muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    align-items: center;
+}
+.fi-dh-sub span { display: flex; align-items: center; gap: 4px; }
+.fi-dh-actions { flex: 0 0 auto; display: flex; gap: 8px; align-items: flex-start; }
+
+/* ── Buttons (base + primary/ghost come from the shared partial) ───────── */
+.fi-btn-disabled {
+    background: var(--fi-surface-3);
+    color: var(--fi-text-faint);
+    border: 1px solid var(--fi-border);
+    cursor: not-allowed;
+    opacity: 0.7;
+}
+
+/* ── Status pill ─────────────────────────────────────────────────────── */
+.fi-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    border: 1px solid;
+}
+.fi-status-pill--complete { background: var(--fi-ok-bg); color: var(--fi-ok-text); border-color: var(--fi-ok-border); }
+.fi-status-pill--failed   { background: var(--fi-danger-bg); color: var(--fi-danger-text); border-color: var(--fi-danger-border); }
+.fi-status-pill--running  { background: var(--fi-warn-bg); color: var(--fi-warn-text); border-color: var(--fi-warn-border); }
+.fi-status-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    display: inline-block;
+}
+
+/* ── Stat cards grid ──────────────────────────────────────────────────── */
+.fi-stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+    margin-bottom: 24px;
+}
+.fi-stat-card {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    padding: 16px 18px;
+    box-shadow: var(--fi-shadow-sm);
+    animation: uffFadeUp 0.35s ease both;
+}
+.fi-stat-card:nth-child(1) { animation-delay: 0ms; }
+.fi-stat-card:nth-child(2) { animation-delay: 55ms; }
+.fi-stat-card:nth-child(3) { animation-delay: 110ms; }
+.fi-stat-card:nth-child(4) { animation-delay: 165ms; }
+.fi-stat-card:nth-child(5) { animation-delay: 220ms; }
+.fi-stat-card:nth-child(6) { animation-delay: 275ms; }
+.fi-stat-card:nth-child(7) { animation-delay: 330ms; }
+.fi-stat-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--fi-text-faint);
+    margin-bottom: 6px;
+}
+.fi-stat-val {
+    font-size: 1.65rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1;
+    margin-bottom: 4px;
+    animation: uffCountUp 0.4s ease both;
+}
+.fi-stat-sub { font-size: 0.75rem; color: var(--fi-text-muted); }
+.fi-stat-card--ok     .fi-stat-val { color: var(--fi-ok-text); }
+.fi-stat-card--warn   .fi-stat-val { color: var(--fi-warn-text); }
+.fi-stat-card--danger .fi-stat-val { color: var(--fi-danger-text); }
+.fi-stat-card--skip   .fi-stat-val { color: var(--fi-skip-text); }
+
+/* ── Potential savings banner ─────────────────────────────────────────── */
+.fi-savings-banner {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--fi-savings-bg);
+    border: 1px solid var(--fi-savings-border);
+    border-radius: var(--fi-radius);
+    padding: 14px 18px;
+    margin-bottom: 24px;
+    animation: uffFadeUp 0.4s 0.15s ease both;
+}
+.fi-savings-icon { font-size: 1.5rem; }
+.fi-savings-body { flex: 1; }
+.fi-savings-title { font-weight: 700; color: var(--fi-savings-text); margin-bottom: 2px; font-size: 0.95rem; }
+.fi-savings-desc  { font-size: 0.8rem; color: var(--fi-text-muted); }
+
+/* ── Two-column info panels ───────────────────────────────────────────── */
+.fi-info-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    margin-bottom: 24px;
+}
+@media (max-width: 640px) { .fi-info-row { grid-template-columns: 1fr; } }
+.fi-info-panel {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    padding: 18px;
+    box-shadow: var(--fi-shadow-sm);
+    animation: uffFadeUp 0.4s 0.2s ease both;
+}
+.fi-info-panel-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fi-text-faint);
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--fi-border);
+}
+.fi-kv { display: flex; flex-direction: column; gap: 8px; }
+.fi-kv-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 0.84rem; }
+.fi-kv-key { color: var(--fi-text-muted); flex-shrink: 0; }
+.fi-kv-val { font-weight: 600; text-align: right; word-break: break-all; }
+
+/* ── Config snapshot ─────────────────────────────────────────────────── */
+.fi-config-panel {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    padding: 18px;
+    box-shadow: var(--fi-shadow-sm);
+    margin-bottom: 24px;
+    animation: uffFadeUp 0.4s 0.25s ease both;
+}
+.fi-config-panel-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--fi-text-faint);
+    margin-bottom: 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--fi-border);
+}
+.fi-tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.fi-tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 0.78rem;
+    font-family: ui-monospace, 'Cascadia Code', monospace;
+    background: var(--fi-surface-3);
+    color: var(--fi-text-muted);
+    border: 1px solid var(--fi-border);
+}
+.fi-tag--none { color: var(--fi-text-faint); font-style: italic; font-family: inherit; background: none; border: none; padding-left: 0; }
+.fi-config-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+.fi-config-item { font-size: 0.84rem; }
+.fi-config-item-label { color: var(--fi-text-muted); margin-bottom: 4px; font-size: 0.76rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* ── No results notice ───────────────────────────────────────────────── */
+.fi-no-results-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--fi-surface-3);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    font-size: 0.84rem;
+    color: var(--fi-text-muted);
+    margin-top: 4px;
+}
+
+/* ── Active rules panel ──────────────────────────────────────────────── */
+.fi-active-rules-panel {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    padding: 18px;
+    box-shadow: var(--fi-shadow-sm);
+    margin-bottom: 24px;
+    animation: uffFadeUp 0.4s 0.3s ease both;
+}
+.fi-active-rules-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px;
+    margin-bottom: 12px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--fi-border);
+}
+.fi-active-rules-title {
+    font-size: 0.78rem; font-weight: 700; letter-spacing: 0.05em;
+    text-transform: uppercase; color: var(--fi-text-faint);
+}
+.fi-active-rules-link {
+    font-size: 0.78rem; font-weight: 600;
+    color: var(--fi-accent); text-decoration: none;
+    display: inline-flex; align-items: center; gap: 4px;
+}
+.fi-active-rules-link:hover { text-decoration: underline; }
+.fi-active-rules-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 520px) { .fi-active-rules-grid { grid-template-columns: 1fr; } }
+.fi-active-rules-item-label {
+    font-size: 0.74rem; color: var(--fi-text-muted); margin-bottom: 5px;
+    font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+}
+.fi-diff-badge {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 1px 7px; border-radius: 100px; font-size: 0.68rem; font-weight: 700;
+    background: var(--fi-warn-bg); color: var(--fi-warn-text);
+    border: 1px solid var(--fi-warn-border); margin-left: 6px; vertical-align: middle;
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<div class="fi-detail-wrap">
+
+    <!-- ── Page header ─────────────────────────────────────────────── -->
+    <div class="fi-dh">
+        <div class="fi-dh-left">
+            <h2 class="fi-dh-title">
+                <?= sprintf($L['detail_title'], $record->id) ?>
+                <span class="fi-mode-badge <?= $modeCls ?>"><?= $modeIcon ?> <?= htmlspecialchars($record->mode->label()) ?></span>
+                <span class="fi-status-pill fi-status-pill--<?= htmlspecialchars($record->status) ?>">
+                    <span class="fi-status-dot"></span><?= htmlspecialchars(ucfirst($record->status)) ?>
+                </span>
+            </h2>
+            <div class="fi-dh-sub">
+                <span><?= sprintf($L['detail_started'], Date::parse(Config::get('datimFormat'), $record->createdAt->getTimestamp())) ?></span>
+                <span><?= sprintf($L['detail_finished'], Date::parse(Config::get('datimFormat'), $finishedAtTs)) ?></span>
+                <span><?= sprintf($L['detail_duration_label'], number_format($durationSec, $durationSec < 10 ? 2 : 1)) ?></span>
+                <?php if ('' !== $record->operator && 'system' !== $record->operator): ?>
+                <span>👤 <?= htmlspecialchars($record->operator) ?></span>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div class="fi-dh-actions">
+            <?php if ($hasResults): ?>
+            <a href="<?= htmlspecialchars($resultsUrl) ?>" class="fi-btn fi-btn-primary">
+                <?= $L['detail_btn_view_results'] ?>
+            </a>
+            <?php else: ?>
+            <span class="fi-btn fi-btn-disabled" title="<?= htmlspecialchars($L['detail_results_na_tooltip']) ?>">
+                <?= $L['detail_btn_results_na'] ?>
+            </span>
+            <?php endif; ?>
+            <a href="<?= htmlspecialchars($usageUrl) ?>" class="fi-btn fi-btn-ghost">
+                <?= $L['nav_usage'] ?? '🔎 Usage Explorer' ?>
+            </a>
+        </div>
+    </div>
+
+    <!-- ── Stat cards ──────────────────────────────────────────────── -->
+    <div class="fi-stat-grid">
+        <div class="fi-stat-card">
+            <div class="fi-stat-label"><?= $L['detail_stat_total'] ?></div>
+            <div class="fi-stat-val"><?= number_format($record->totalFiles) ?></div>
+            <div class="fi-stat-sub"><?= $L['detail_stat_total_sub'] ?></div>
+        </div>
+
+        <div class="fi-stat-card fi-stat-card--ok">
+            <div class="fi-stat-label"><?= $L['detail_stat_referenced'] ?></div>
+            <div class="fi-stat-val"><?= number_format($record->referencedCount) ?></div>
+            <div class="fi-stat-sub"><?= $L['detail_stat_referenced_sub'] ?></div>
+        </div>
+
+        <?php if ($record->mode === ScanMode::Deep): ?>
+        <div class="fi-stat-card fi-stat-card--warn">
+            <div class="fi-stat-label"><?= $L['detail_stat_uncertain'] ?></div>
+            <div class="fi-stat-val"><?= number_format($record->uncertainCount) ?></div>
+            <div class="fi-stat-sub"><?= $L['detail_stat_uncertain_sub'] ?></div>
+        </div>
+        <?php endif; ?>
+
+        <div class="fi-stat-card fi-stat-card--danger">
+            <div class="fi-stat-label"><?= $L['detail_stat_no_refs'] ?></div>
+            <div class="fi-stat-val"><?= number_format($record->unreferencedCount) ?></div>
+            <div class="fi-stat-sub"><?= $L['detail_stat_no_refs_sub'] ?></div>
+        </div>
+
+        <?php if ($record->unreferencedBytes > 0): ?>
+        <div class="fi-stat-card">
+            <div class="fi-stat-label"><?= $L['detail_stat_savings'] ?></div>
+            <div class="fi-stat-val" style="font-size:1.2rem"><?= System::getReadableSize($record->unreferencedBytes) ?></div>
+            <div class="fi-stat-sub"><?= $L['detail_stat_savings_sub'] ?></div>
+        </div>
+        <?php endif; ?>
+
+        <?php if ($record->skippedSourceFiles > 0): ?>
+        <div class="fi-stat-card fi-stat-card--skip">
+            <div class="fi-stat-label"><?= $L['detail_stat_skipped'] ?></div>
+            <div class="fi-stat-val"><?= number_format($record->skippedSourceFiles) ?></div>
+            <div class="fi-stat-sub"><?= sprintf($L['detail_stat_skipped_sub'], System::getReadableSize($record->skippedSourceBytes)) ?></div>
+        </div>
+        <?php endif; ?>
+
+        <div class="fi-stat-card">
+            <div class="fi-stat-label"><?= $L['detail_stat_duration'] ?></div>
+            <div class="fi-stat-val" style="font-size:1.3rem"><?= number_format($durationSec, $durationSec < 10 ? 2 : 1) ?>&thinsp;s</div>
+            <div class="fi-stat-sub"><?= $record->mode === ScanMode::Deep ? $L['detail_stat_dur_deep'] : $L['detail_stat_dur_normal'] ?></div>
+        </div>
+    </div>
+
+    <!-- ── Potential savings banner ────────────────────────────────── -->
+    <?php if (null !== $savingsReadable && $record->unreferencedCount > 0): ?>
+    <div class="fi-savings-banner">
+        <div class="fi-savings-icon">💾</div>
+        <div class="fi-savings-body">
+            <div class="fi-savings-title"><?= sprintf($L['detail_savings_title'], htmlspecialchars($savingsReadable)) ?></div>
+            <div class="fi-savings-desc">
+                <?= sprintf(
+                    $L['detail_savings_desc'],
+                    number_format($record->unreferencedCount),
+                    $record->unreferencedCount !== 1 ? $L['files'] : $L['file']
+                ) ?>
+            </div>
+        </div>
+        <?php if ($hasResults): ?>
+        <a href="<?= htmlspecialchars($resultsUrl) ?>" class="fi-btn fi-btn-primary"><?= $L['detail_btn_view_select'] ?></a>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
+    <!-- ── Scan info / timing panels ───────────────────────────────── -->
+    <div class="fi-info-row">
+        <div class="fi-info-panel">
+            <div class="fi-info-panel-title"><?= $L['detail_panel_scan'] ?></div>
+            <div class="fi-kv">
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_scan_id'] ?></span>
+                    <span class="fi-kv-val">#<?= $record->id ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_mode'] ?></span>
+                    <span class="fi-kv-val"><?= htmlspecialchars($record->mode->label()) ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_status'] ?></span>
+                    <span class="fi-kv-val"><?= ucfirst(htmlspecialchars($record->status)) ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_operator'] ?></span>
+                    <span class="fi-kv-val"><?= htmlspecialchars('' !== $record->operator ? $record->operator : $L['detail_operator_system']) ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_results_file'] ?></span>
+                    <span class="fi-kv-val"><?= $hasResults ? $L['detail_results_present'] : $L['detail_results_missing'] ?></span>
+                </div>
+            </div>
+        </div>
+
+        <div class="fi-info-panel">
+            <div class="fi-info-panel-title"><?= $L['detail_panel_timing'] ?></div>
+            <div class="fi-kv">
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_started'] ?></span>
+                    <span class="fi-kv-val"><?= Date::parse(Config::get('datimFormat'), $record->createdAt->getTimestamp()) ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_finished'] ?></span>
+                    <span class="fi-kv-val"><?= Date::parse(Config::get('datimFormat'), $finishedAtTs) ?></span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_duration'] ?></span>
+                    <span class="fi-kv-val"><?= number_format($durationSec, 2) ?> s</span>
+                </div>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_total_files'] ?></span>
+                    <span class="fi-kv-val"><?= number_format($record->totalFiles) ?></span>
+                </div>
+                <?php if ($record->skippedSourceFiles > 0): ?>
+                <div class="fi-kv-row">
+                    <span class="fi-kv-key"><?= $L['detail_kv_skipped'] ?></span>
+                    <span class="fi-kv-val" style="color:var(--fi-skip-text)"><?= number_format($record->skippedSourceFiles) ?></span>
+                </div>
+                <?php endif; ?>
+            </div>
+        </div>
+    </div>
+
+    <!-- ── Scan configuration snapshot ─────────────────────────────── -->
+    <?php if (null !== $metadata): ?>
+    <div class="fi-config-panel">
+        <div class="fi-config-panel-title"><?= $L['detail_panel_config'] ?></div>
+        <div class="fi-config-grid">
+            <div class="fi-config-item">
+                <div class="fi-config-item-label"><?= $L['detail_cfg_mode'] ?></div>
+                <span class="fi-mode-badge <?= $modeCls ?>" style="font-size:0.8rem"><?= $modeIcon ?> <?= htmlspecialchars($metadata->mode->label()) ?></span>
+            </div>
+
+            <div class="fi-config-item">
+                <div class="fi-config-item-label"><?= $L['detail_cfg_folders'] ?></div>
+                <div class="fi-tag-list">
+                    <?php if ([] !== $metadata->ignoredFolderSuffixes): ?>
+                        <?php foreach ($metadata->ignoredFolderSuffixes as $f): ?>
+                        <span class="fi-tag"><?= htmlspecialchars((string) $f) ?></span>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <span class="fi-tag fi-tag--none"><?= $L['detail_cfg_none'] ?></span>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <div class="fi-config-item">
+                <div class="fi-config-item-label"><?= $L['detail_cfg_extensions'] ?></div>
+                <div class="fi-tag-list">
+                    <?php if ([] !== $metadata->ignoredExtensions): ?>
+                        <?php foreach ($metadata->ignoredExtensions as $ext): ?>
+                        <span class="fi-tag">.<?= htmlspecialchars((string) $ext) ?></span>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <span class="fi-tag fi-tag--none"><?= $L['detail_cfg_none'] ?></span>
+                    <?php endif; ?>
+                </div>
+            </div>
+
+            <?php if ($metadata->mode === ScanMode::Deep && $metadata->maxSourceFileSizeBytes > 0): ?>
+            <div class="fi-config-item">
+                <div class="fi-config-item-label"><?= $L['detail_cfg_max_size'] ?></div>
+                <span class="fi-tag"><?= System::getReadableSize($metadata->maxSourceFileSizeBytes) ?></span>
+                <div style="font-size:0.74rem;color:var(--fi-text-faint);margin-top:4px"><?= $L['detail_cfg_max_size_hint'] ?></div>
+            </div>
+            <?php endif; ?>
+
+            <div class="fi-config-item">
+                <div class="fi-config-item-label"><?= $L['detail_cfg_recorded_at'] ?></div>
+                <span style="font-size:0.84rem;font-weight:600"><?= Date::parse(Config::get('datimFormat'), $metadata->startedAt->getTimestamp()) ?></span>
+            </div>
+        </div>
+    </div>
+    <?php else: ?>
+    <div class="fi-no-results-notice">
+        <?= $L['detail_no_config'] ?>
+    </div>
+    <?php endif; ?>
+
+    <!-- ── Currently active ignore rules ─────────────────────────────── -->
+    <?php if (null !== $currentSettings): ?>
+    <?php
+        $activeFolders = $currentSettings['ignoredFolders'] ?? [];
+        $activeExtns   = $currentSettings['ignoredExtensions'] ?? [];
+        // Detect diff vs. snapshot (only when metadata is available)
+        $foldersDiffer = null !== $metadata && $activeFolders !== $metadata->ignoredFolderSuffixes;
+        $extnsDiffer   = null !== $metadata && $activeExtns   !== $metadata->ignoredExtensions;
+    ?>
+    <div class="fi-active-rules-panel">
+        <div class="fi-active-rules-hdr">
+            <span class="fi-active-rules-title"><?= $L['detail_active_rules_title'] ?? 'Currently Active Ignore Rules' ?></span>
+            <a href="<?= htmlspecialchars($settingsUrl) ?>" class="fi-active-rules-link">
+                ⚙ <?= $L['detail_active_rules_configure'] ?? 'Configure' ?>
+            </a>
+        </div>
+        <div class="fi-active-rules-grid">
+            <div>
+                <div class="fi-active-rules-item-label">
+                    <?= $L['detail_cfg_folders'] ?>
+                    <?php if ($foldersDiffer): ?>
+                    <span class="fi-diff-badge" title="<?= htmlspecialchars($L['detail_active_rules_diff'] ?? 'Differs from scan-time config') ?>">
+                        <?= $L['detail_active_rules_changed'] ?? 'changed' ?>
+                    </span>
+                    <?php endif; ?>
+                </div>
+                <div class="fi-tag-list">
+                    <?php if ([] !== $activeFolders): ?>
+                        <?php foreach ($activeFolders as $f): ?>
+                        <span class="fi-tag"><?= htmlspecialchars((string) $f) ?></span>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <span class="fi-tag fi-tag--none"><?= $L['detail_cfg_none'] ?></span>
+                    <?php endif; ?>
+                </div>
+            </div>
+            <div>
+                <div class="fi-active-rules-item-label">
+                    <?= $L['detail_cfg_extensions'] ?>
+                    <?php if ($extnsDiffer): ?>
+                    <span class="fi-diff-badge" title="<?= htmlspecialchars($L['detail_active_rules_diff'] ?? 'Differs from scan-time config') ?>">
+                        <?= $L['detail_active_rules_changed'] ?? 'changed' ?>
+                    </span>
+                    <?php endif; ?>
+                </div>
+                <div class="fi-tag-list">
+                    <?php if ([] !== $activeExtns): ?>
+                        <?php foreach ($activeExtns as $ext): ?>
+                        <span class="fi-tag">.<?= htmlspecialchars((string) $ext) ?></span>
+                        <?php endforeach; ?>
+                    <?php else: ?>
+                        <span class="fi-tag fi-tag--none"><?= $L['detail_cfg_none'] ?></span>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+        <?php if ($foldersDiffer || $extnsDiffer): ?>
+        <div style="margin-top:12px;font-size:0.78rem;color:var(--fi-warn-text);background:var(--fi-warn-bg);border:1px solid var(--fi-warn-border);border-radius:var(--fi-radius-sm);padding:8px 12px;">
+            ⚠ <?= $L['detail_active_rules_diff'] ?? 'The active ignore rules differ from the configuration used for this scan. A new scan would use different rules and may produce different results.' ?>
+        </div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
+    <!-- ── View results CTA ─────────────────────────────────────────── -->
+    <div style="margin-top:8px;text-align:center;">
+        <?php if ($hasResults): ?>
+        <a href="<?= htmlspecialchars($resultsUrl) ?>" class="fi-btn fi-btn-primary" style="padding:10px 28px;font-size:0.95rem">
+            <?= $L['detail_btn_view_full'] ?>
+        </a>
+        <?php else: ?>
+        <div class="fi-no-results-notice" style="justify-content:center">
+            <?= $L['detail_results_deleted'] ?>
+        </div>
+        <?php endif; ?>
+    </div>
+
+</div>

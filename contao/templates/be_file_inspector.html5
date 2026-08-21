@@ -1,0 +1,2074 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\ScanReport;
+use Vtinnovations\FileInspector\Dto\UncertaintyReason;
+use Vtinnovations\FileInspector\Enum\FileStatus;
+use Vtinnovations\FileInspector\Enum\ScanMode;
+use Vtinnovations\FileInspector\Service\UncertaintyAnalyser;
+use Vtinnovations\FileInspector\Service\UnusedFileScanner;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var ScanReport|null $report */
+$report   = $this->report ?? null;
+$hasRun   = $this->hasRun ?? false;
+$scanMode = $this->scanMode ?? ScanMode::Normal;
+$isHistorical = $this->isHistorical ?? false;
+$scanId   = $this->scanId ?? null;
+$evCap    = UnusedFileScanner::MAX_EVIDENCE_PER_FILE;
+$rsnCap   = UncertaintyAnalyser::MAX_REASONS_PER_FILE;
+
+$historyUrl = ($this->moduleUrl ?? '') . '&view=history';
+$usageUrl   = ($this->moduleUrl ?? '') . '&view=usage';
+$minifyUrl  = ($this->moduleUrl ?? '') . '&view=minify';
+$imagesUrl  = ($this->moduleUrl ?? '') . '&view=images';
+$isPro      = (bool) ($this->isPro ?? false);
+$binCount   = (int) ($this->binCount ?? 0);
+
+/**
+ * Free tier runs Normal Scan synchronously — a straight link to the
+ * ?scan=run URL completes in the same page load. Pro sends the browser
+ * through the landing page first so the JS progress engine (?fi_autostart)
+ * can show live phase/percentage updates while an async job runs.
+ */
+$moduleUrl   = $this->moduleUrl ?? '';
+$syncScanUrl = $this->scanUrl ?? ($moduleUrl . '&scan=run');
+$rerunUrl    = static function (ScanMode $mode) use ($isPro, $moduleUrl, $syncScanUrl): string {
+    return $isPro
+        ? $moduleUrl . '&fi_autostart=' . $mode->value
+        : $syncScanUrl . '&mode=' . $mode->value;
+};
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+/* Keyframes, stat cards, buttons, the results table, status badges, and the
+   evidence/uncertainty detail panels are defined once in the shared partial
+   (be_file_inspector_styles.html5), inserted above — nothing below
+   here redeclares them. */
+
+/* ─────────────────────────────────────────────────────────────
+   Sync-scan overlay — shown while the free-tier Normal Scan runs
+   synchronously in the same page load, so a fast scan doesn't look
+   like nothing happened. Pro's async progress panel replaces this.
+───────────────────────────────────────────────────────────── */
+.fi-sync-overlay {
+    position: fixed; inset: 0; z-index: 9999;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--fi-bg) 85%, transparent);
+}
+.fi-sync-overlay[hidden] { display: none; }
+.fi-sync-overlay-box {
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding: 28px 40px;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-lg);
+}
+.fi-sync-spinner {
+    width: 32px; height: 32px;
+    border: 3px solid var(--fi-border);
+    border-top-color: var(--fi-accent);
+    border-radius: 50%;
+    animation: fiSyncSpin 0.8s linear infinite;
+}
+@keyframes fiSyncSpin { to { transform: rotate(360deg); } }
+.fi-sync-overlay-text { font-size: 0.9em; font-weight: 600; color: var(--fi-text); }
+
+/* ─────────────────────────────────────────────────────────────
+   Wrapper
+───────────────────────────────────────────────────────────── */
+.fi-wrap {
+    font-family: inherit;
+    color: var(--fi-text);
+    max-width: 1080px;
+    margin: 0 auto;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Docket header — the module's identity strip on the results page
+───────────────────────────────────────────────────────────── */
+.fi-docket {
+    position: relative;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    padding: 18px 22px 16px;
+    margin-bottom: 20px;
+    overflow: hidden;
+}
+.fi-docket::before {
+    content: ''; position: absolute; inset: 0 0 auto 0; height: 4px;
+    background: var(--fi-accent);
+}
+.fi-docket-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap;
+}
+.fi-docket-brand { display: flex; align-items: center; gap: 12px; }
+.fi-docket-seal {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; flex: none;
+    border-radius: 50%; border: 2px solid var(--fi-accent);
+    font-family: var(--fi-font-display); font-weight: 700; font-size: 0.8em;
+    color: var(--fi-accent);
+}
+.fi-docket-eyebrow {
+    font-family: var(--fi-font-mono); font-size: 0.72em; font-weight: 600;
+    text-transform: uppercase; letter-spacing: 0.1em;
+    color: var(--fi-text-muted); margin: 0;
+}
+.fi-docket-meta {
+    text-align: right; font-family: var(--fi-font-mono);
+    font-size: 0.78em; color: var(--fi-text-muted); line-height: 1.6;
+}
+.fi-docket-case { font-size: 0.95em; font-weight: 700; color: var(--fi-text); }
+.fi-docket-rule { border: none; border-top: 1px solid var(--fi-border); margin: 16px 0 14px; }
+.fi-docket-bottom { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+.fi-docket-duration { font-family: var(--fi-font-mono); font-size: 0.78em; color: var(--fi-text-faint); }
+
+.fi-section-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 12px; margin: 22px 0 10px;
+}
+.fi-section-title {
+    font-family: var(--fi-font-display); font-size: 1.05em; font-weight: 700;
+    color: var(--fi-text); margin: 0;
+    display: flex; align-items: baseline; gap: 10px;
+}
+.fi-section-count {
+    font-family: var(--fi-font-mono); font-size: 0.62em; font-weight: 600;
+    color: var(--fi-text-faint); text-transform: uppercase; letter-spacing: 0.06em;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Historical banner — flat surface, left accent bar (no gradient)
+───────────────────────────────────────────────────────────── */
+.fi-historical-banner {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px;
+    background: var(--fi-surface-2);
+    border: 1px solid var(--fi-border);
+    border-left: 3px solid var(--fi-accent);
+    border-radius: var(--fi-radius);
+    margin-bottom: 16px;
+    font-size: 0.88em;
+    color: var(--fi-text-muted);
+}
+.fi-historical-banner strong { color: var(--fi-text); }
+.fi-historical-icon { font-size: 1.3em; flex-shrink: 0; }
+
+/* ─────────────────────────────────────────────────────────────
+   Toolbar — the docket rail beneath the results ledger
+───────────────────────────────────────────────────────────── */
+.fi-toolbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 10px 14px;
+    background: color-mix(in srgb, var(--fi-surface) 92%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    margin-bottom: 12px;
+    transition: box-shadow var(--fi-transition);
+}
+.fi-toolbar-left  { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1 1 auto; }
+.fi-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fi-toolbar-sep { color: var(--fi-border); font-size: 1.2em; }
+
+.fi-select-btn {
+    font-size: 0.82em;
+    color: var(--fi-accent);
+    background: none; border: none; padding: 3px 6px;
+    cursor: pointer; border-radius: var(--fi-radius-sm);
+    transition: background var(--fi-transition), color var(--fi-transition);
+    white-space: nowrap; font-weight: 500;
+}
+.fi-select-btn:hover { background: color-mix(in srgb, var(--fi-accent) 10%, transparent); }
+
+.fi-sel-info {
+    font-size: 0.78em;
+    font-family: var(--fi-font-mono);
+    color: var(--fi-text-muted);
+    white-space: nowrap;
+    padding: 3px 8px;
+    background: var(--fi-surface-2);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    transition: all 0.2s;
+    min-width: 10em; text-align: center;
+}
+.fi-sel-info.has-selection {
+    background: color-mix(in srgb, var(--fi-accent) 10%, var(--fi-surface));
+    border-color: color-mix(in srgb, var(--fi-accent) 40%, transparent);
+    color: var(--fi-accent-h);
+    font-weight: 600;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Uncertain-selection warning
+───────────────────────────────────────────────────────────── */
+.fi-warn-box {
+    display: none;
+    align-items: flex-start; gap: 12px;
+    padding: 12px 16px;
+    background: var(--fi-warn-bg);
+    border: 1px solid var(--fi-warn-border);
+    border-left: 4px solid var(--fi-warn-dot);
+    border-radius: var(--fi-radius);
+    margin-bottom: 12px;
+    font-size: 0.88em;
+    color: var(--fi-warn-text);
+}
+.fi-warn-box.visible { display: flex; }
+.fi-warn-icon { font-size: 1.3em; flex-shrink: 0; }
+
+/* ─────────────────────────────────────────────────────────────
+   Detail toggle button + "Why?" panel
+───────────────────────────────────────────────────────────── */
+.fi-detail-toggle {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 2px 9px; font-size: 0.7em; font-weight: 600;
+    font-family: var(--fi-font-mono); text-transform: uppercase; letter-spacing: 0.04em;
+    border-radius: var(--fi-radius-sm); border: 1px solid; cursor: pointer;
+    background: none; white-space: nowrap; margin-left: 5px;
+    transition: background var(--fi-transition), color var(--fi-transition);
+    vertical-align: middle;
+}
+.fi-detail-toggle--evidence {
+    border-color: var(--fi-ok-border); color: var(--fi-ok-text);
+}
+.fi-detail-toggle--evidence:hover { background: var(--fi-ok-bg); }
+.fi-detail-toggle--uncertain {
+    border-color: var(--fi-warn-border); color: var(--fi-warn-text);
+}
+.fi-detail-toggle--uncertain:hover { background: var(--fi-warn-bg); }
+.fi-detail-toggle--why {
+    border-color: var(--fi-border); color: var(--fi-text-muted);
+}
+.fi-detail-toggle--why:hover { background: var(--fi-surface-2); }
+.fi-detail-toggle[aria-expanded="false"]::after { content: ' ▾'; }
+.fi-detail-toggle[aria-expanded="true"]::after  { content: ' ▴'; }
+
+.fi-no-ref-why {
+    margin-top: 8px; padding: 8px 12px;
+    border-radius: var(--fi-radius-sm);
+    border-left: 3px solid var(--fi-border);
+    background: var(--fi-surface-2);
+    font-size: 0.8em; line-height: 1.65; color: var(--fi-text-muted);
+}
+.fi-no-ref-why strong { color: var(--fi-text); }
+
+/* ─────────────────────────────────────────────────────────────
+   Landing page — mode selection cards
+───────────────────────────────────────────────────────────── */
+.fi-landing {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 48px 24px 64px;
+}
+.fi-landing-hero {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 64px; height: 64px;
+    margin-bottom: 16px;
+    font-size: 1.9em;
+    border-radius: 50%;
+    background: var(--fi-surface);
+    border: 2px solid var(--fi-accent);
+    color: var(--fi-accent);
+}
+.fi-landing-title {
+    font-family: var(--fi-font-display);
+    font-size: 1.7em;
+    font-weight: 700;
+    color: var(--fi-text);
+    margin-bottom: 6px;
+}
+.fi-landing-sub {
+    color: var(--fi-text-muted);
+    font-size: 0.92em;
+    text-align: center;
+    max-width: 480px;
+    margin-bottom: 36px;
+    line-height: 1.6;
+}
+.fi-mode-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+    width: 100%; max-width: 560px;
+    margin-bottom: 28px;
+}
+.fi-mode-card {
+    position: relative;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    padding: 20px;
+    cursor: pointer;
+    transition: border-color var(--fi-transition), box-shadow var(--fi-transition);
+}
+.fi-mode-card:hover { border-color: var(--fi-border-strong); }
+.fi-mode-card input[type="radio"] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; margin: 0; }
+.fi-mode-card.selected {
+    border-color: var(--fi-accent);
+    background: color-mix(in srgb, var(--fi-accent) 5%, var(--fi-surface));
+    box-shadow: inset 0 0 0 1px var(--fi-accent);
+}
+
+.fi-mode-icon  { font-size: 2em; margin-bottom: 8px; }
+.fi-mode-title { font-family: var(--fi-font-display); font-weight: 700; font-size: 1.05em; margin-bottom: 4px; color: var(--fi-text); }
+.fi-mode-desc  { font-size: 0.8em; color: var(--fi-text-muted); line-height: 1.5; }
+.fi-mode-pill  {
+    display: inline-block; margin-bottom: 6px;
+    padding: 2px 7px; border-radius: var(--fi-radius-sm);
+    font-family: var(--fi-font-mono);
+    font-size: 0.68em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em;
+}
+.fi-mode-pill--fast   { background: var(--fi-ok-bg); color: var(--fi-ok-text); border: 1px solid var(--fi-ok-border); }
+.fi-mode-pill--slow   { background: var(--fi-warn-bg); color: var(--fi-warn-text); border: 1px solid var(--fi-warn-border); }
+.fi-mode-pill--pro    { background: var(--fi-accent); color: #fff; border: 1px solid var(--fi-accent-h); }
+.fi-mode-card--locked { opacity: 0.62; }
+.fi-mode-card--locked:hover { opacity: 0.82; }
+
+.fi-start-btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 13px 36px;
+    background: var(--fi-accent);
+    color: #fff; font-size: 1em; font-weight: 700;
+    border: none; border-radius: var(--fi-radius);
+    cursor: pointer; text-decoration: none;
+    transition: background var(--fi-transition), transform 0.1s;
+}
+.fi-start-btn:hover { background: var(--fi-accent-h); }
+.fi-start-btn:active { transform: translateY(1px); }
+
+/* ─────────────────────────────────────────────────────────────
+   Footer meta
+───────────────────────────────────────────────────────────── */
+.fi-meta-bar {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 6px 16px;
+    margin-top: 14px;
+    padding: 10px 14px;
+    background: var(--fi-surface-2);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    font-size: 0.8em;
+    color: var(--fi-text-muted);
+}
+.fi-meta-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-family: var(--fi-font-mono);
+    padding: 2px 8px;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    white-space: nowrap;
+}
+.fi-legend {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    margin-top: 10px;
+    font-size: 0.8em;
+    color: var(--fi-text-muted);
+}
+.fi-legend-item { display: flex; align-items: center; gap: 5px; }
+
+/* ─────────────────────────────────────────────────────────────
+   Results accordion — one collapsible group per status, so a long
+   flat list doesn't dump every file on screen at once
+───────────────────────────────────────────────────────────── */
+.fi-table tbody.fi-group--collapsed tr:not(.fi-group-row) { display: none; }
+.fi-group-row td { padding: 0; }
+.fi-group-row:hover { background: var(--fi-surface-2); }
+.fi-group-toggle {
+    all: unset;
+    box-sizing: border-box;
+    display: flex; align-items: center; gap: 10px;
+    width: 100%; padding: 10px 12px; cursor: pointer;
+}
+.fi-group-toggle:focus-visible { outline: 2px solid var(--fi-accent); outline-offset: -2px; }
+.fi-group-toggle-icon { display: inline-block; font-size: 0.8em; color: var(--fi-text-faint); transition: transform var(--fi-transition); }
+.fi-group-toggle-icon::before { content: '▾'; }
+.fi-group-toggle[aria-expanded="false"] .fi-group-toggle-icon { transform: rotate(-90deg); }
+.fi-group-toggle-count {
+    font-family: var(--fi-font-mono); font-size: 0.72em; font-weight: 600;
+    color: var(--fi-text-faint); margin-left: auto; white-space: nowrap;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Responsive
+───────────────────────────────────────────────────────────── */
+@media (max-width: 640px) {
+    .fi-stats { grid-template-columns: repeat(2, 1fr); }
+    .fi-toolbar { flex-direction: column; align-items: stretch; }
+    .fi-toolbar-right { justify-content: flex-end; }
+    .fi-table th:nth-child(4),
+    .fi-table td:nth-child(4) { display: none; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Limitations / documentation panel
+───────────────────────────────────────────────────────────── */
+.fi-limits-panel {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    overflow: hidden;
+}
+.fi-limits-summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 14px 18px;
+    cursor: pointer;
+    list-style: none;
+    font-weight: 600;
+    font-size: 0.88rem;
+    color: var(--fi-text-muted);
+    user-select: none;
+    transition: color var(--fi-transition);
+}
+.fi-limits-summary::-webkit-details-marker { display: none; }
+.fi-limits-summary:hover { color: var(--fi-accent); }
+.fi-limits-icon { font-size: 1rem; }
+.fi-limits-body {
+    padding: 0 18px 18px;
+}
+.fi-limits-intro {
+    font-size: 0.85rem;
+    color: var(--fi-text-muted);
+    margin-bottom: 14px;
+    line-height: 1.55;
+}
+.fi-limits-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+}
+.fi-limits-item {
+    border-radius: var(--fi-radius-sm);
+    padding: 12px 14px;
+    font-size: 0.82rem;
+    line-height: 1.5;
+    border: 1px solid;
+}
+.fi-limits-item p { margin: 6px 0 0; color: var(--fi-text-muted); }
+.fi-limits-item--ok     { background: var(--fi-ok-bg);     color: var(--fi-ok-text);     border-color: var(--fi-ok-border); }
+.fi-limits-item--warn   { background: var(--fi-warn-bg);   color: var(--fi-warn-text);   border-color: var(--fi-warn-border); }
+.fi-limits-item--danger { background: var(--fi-danger-bg); color: var(--fi-danger-text); border-color: var(--fi-danger-border); }
+.fi-limits-badge {
+    font-weight: 700;
+    font-size: 0.78rem;
+    letter-spacing: 0.02em;
+}
+.fi-limits-caveats {
+    background: var(--fi-surface-2);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    padding: 12px 14px;
+    font-size: 0.82rem;
+    color: var(--fi-text-muted);
+    line-height: 1.55;
+}
+.fi-limits-caveats strong { color: var(--fi-text); }
+.fi-limits-caveats ul { margin: 6px 0 8px 16px; padding: 0; }
+.fi-limits-caveats li { margin-bottom: 3px; }
+.fi-limits-caveats code {
+    font-family: ui-monospace, 'Cascadia Code', monospace;
+    font-size: 0.9em;
+    background: var(--fi-surface-3);
+    padding: 1px 4px;
+    border-radius: 3px;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   Async scan — progress panel
+───────────────────────────────────────────────────────────── */
+.fi-progress-wrap { margin-bottom: 28px; }
+.fi-progress-panel {
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); padding: 40px 32px;
+    box-shadow: var(--fi-shadow-sm); text-align: center;
+}
+.fi-progress-icon { font-size: 2.4em; margin-bottom: 10px; }
+.fi-progress-phase-of {
+    font-family: var(--fi-font-mono);
+    font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.08em;
+    font-weight: 600; color: var(--fi-text-faint); margin-bottom: 6px;
+}
+.fi-progress-label {
+    font-family: var(--fi-font-display);
+    font-size: 1.25em; font-weight: 700; color: var(--fi-text); margin-bottom: 22px;
+}
+.fi-progress-track {
+    background: var(--fi-border); border-radius: var(--fi-radius-sm); height: 6px;
+    overflow: hidden; margin-bottom: 10px;
+}
+.fi-progress-bar {
+    background: var(--fi-accent);
+    height: 100%; border-radius: var(--fi-radius-sm); width: 0%;
+    transition: width 0.7s ease;
+}
+.fi-progress-pct {
+    font-family: var(--fi-font-mono);
+    font-size: 1.65em; font-weight: 700; color: var(--fi-accent);
+    margin-bottom: 3px; font-variant-numeric: tabular-nums;
+}
+.fi-progress-counter {
+    font-size: 0.83em; color: var(--fi-text-muted); margin-bottom: 26px; min-height: 1.3em;
+}
+.fi-progress-error {
+    background: var(--fi-danger-bg); border: 1px solid var(--fi-danger-border);
+    border-radius: var(--fi-radius-sm); padding: 12px 16px; margin-bottom: 18px;
+    font-size: 0.84em; color: var(--fi-danger-text); text-align: left; line-height: 1.55;
+}
+.fi-progress-cancel {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 20px; font-size: 0.85em; font-weight: 600;
+    border-radius: var(--fi-radius-sm); border: 1px solid var(--fi-border);
+    background: var(--fi-surface-2); color: var(--fi-text-muted); cursor: pointer;
+    transition: background var(--fi-transition);
+}
+.fi-progress-cancel:hover { background: var(--fi-border); }
+.fi-conflict-panel {
+    background: var(--fi-warn-bg); border: 1px solid var(--fi-warn-border);
+    border-radius: var(--fi-radius); padding: 32px; text-align: center;
+}
+.fi-conflict-title { font-weight: 700; font-size: 1.05em; color: var(--fi-warn-text); margin-bottom: 8px; }
+.fi-conflict-desc  { font-size: 0.88em; color: var(--fi-text-muted); margin-bottom: 22px; }
+.fi-conflict-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.fi-conflict-btn {
+    padding: 9px 22px; font-size: 0.88em; font-weight: 600;
+    border-radius: var(--fi-radius-sm); border: none; cursor: pointer;
+    transition: background var(--fi-transition);
+}
+.fi-conflict-btn--resume { background: var(--fi-accent); color: #fff; }
+.fi-conflict-btn--resume:hover { background: var(--fi-accent-h); }
+.fi-conflict-btn--new {
+    background: var(--fi-surface-2); color: var(--fi-text-muted);
+    border: 1px solid var(--fi-border);
+}
+.fi-conflict-btn--new:hover { background: var(--fi-border); }
+
+/* ─────────────────────────────────────────────────────────────
+   Evidence Viewer — modal overlay
+───────────────────────────────────────────────────────────── */
+.fi-ev-backdrop {
+    position: fixed; inset: 0; z-index: 9000;
+    background: rgba(15, 23, 42, 0.6);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+}
+/* Honour the hidden attribute — the display:flex rule above is author-origin
+   and would otherwise override the UA [hidden] rule, leaving the modal
+   permanently visible and un-closable. */
+.fi-ev-backdrop[hidden] { display: none; }
+.fi-ev-modal {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-lg);
+    width: 100%; max-width: 700px; max-height: 88vh;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+}
+.fi-ev-modal-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--fi-border);
+    flex-shrink: 0;
+    background: var(--fi-surface-2);
+}
+.fi-ev-modal-title {
+    font-family: var(--fi-font-display);
+    font-size: 1.05em; font-weight: 700; color: var(--fi-text); margin: 0;
+}
+.fi-ev-close {
+    width: 28px; height: 28px;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: none; border-radius: var(--fi-radius-sm);
+    background: none; color: var(--fi-text-muted);
+    cursor: pointer; font-size: 0.9em;
+    transition: background var(--fi-transition), color var(--fi-transition);
+}
+.fi-ev-close:hover { background: var(--fi-border); color: var(--fi-text); }
+.fi-ev-modal-body { overflow-y: auto; padding: 20px; flex: 1; }
+
+.fi-ev-file-meta {
+    background: var(--fi-surface-2);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    padding: 14px 16px; margin-bottom: 18px;
+}
+.fi-ev-meta-path {
+    font-family: var(--fi-font-mono);
+    font-size: 0.85em; word-break: break-all;
+    color: var(--fi-text); margin-bottom: 12px;
+    padding-bottom: 10px; border-bottom: 1px solid var(--fi-border);
+}
+.fi-ev-meta-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 10px;
+}
+.fi-ev-meta-label {
+    font-size: 0.68em; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.07em; color: var(--fi-text-faint); margin-bottom: 3px;
+}
+.fi-ev-meta-val { font-size: 0.84em; font-weight: 600; color: var(--fi-text); }
+.fi-ev-meta-uuid {
+    font-family: var(--fi-font-mono); font-size: 0.76em;
+    font-weight: 400; color: var(--fi-text-muted); word-break: break-all;
+}
+
+.fi-ev-confidence {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 12px; border-radius: var(--fi-radius-sm);
+    font-family: var(--fi-font-mono);
+    font-size: 0.74em; font-weight: 600; border: 1px solid;
+    text-transform: uppercase; letter-spacing: 0.03em;
+    margin-bottom: 18px;
+}
+.fi-ev-confidence--high     { background: var(--fi-ok-bg);     color: var(--fi-ok-text);     border-color: var(--fi-ok-border); }
+.fi-ev-confidence--uncertain { background: var(--fi-warn-bg);   color: var(--fi-warn-text);   border-color: var(--fi-warn-border); }
+.fi-ev-confidence--none     { background: var(--fi-danger-bg); color: var(--fi-danger-text); border-color: var(--fi-danger-border); }
+
+.fi-ev-section-hdr {
+    font-size: 0.7em; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--fi-text-muted);
+    margin: 0 0 10px; padding-bottom: 6px;
+    border-bottom: 1px solid var(--fi-border);
+}
+
+.fi-ev-list { list-style: none; margin: 0; padding: 0; }
+.fi-ev-list-item {
+    padding: 10px 12px; border-radius: var(--fi-radius-sm);
+    border-left: 3px solid var(--fi-ok-border);
+    background: var(--fi-ok-bg); margin-bottom: 6px;
+}
+.fi-ev-list-item-hdr {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 4px;
+}
+.fi-ev-list-type {
+    display: inline-flex; align-items: center;
+    padding: 1px 7px; border-radius: var(--fi-radius-sm);
+    font-family: var(--fi-font-mono);
+    font-size: 0.66em; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+    background: var(--fi-surface); color: var(--fi-text-muted);
+    border: 1px solid var(--fi-border);
+}
+.fi-ev-list-kind {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 0.82em; font-weight: 700; color: var(--fi-ok-text);
+}
+.fi-ev-list-kind::before { content: '✓'; font-size: 0.9em; }
+.fi-ev-list-where {
+    display: block; font-weight: 500; font-size: 0.84em;
+    color: var(--fi-text); margin-top: 1px;
+}
+.fi-ev-tech { margin-top: 8px; }
+.fi-ev-tech > summary {
+    cursor: pointer; font-size: 0.74em; color: var(--fi-text-faint);
+    list-style: none; user-select: none; display: inline-flex; align-items: center; gap: 4px;
+}
+.fi-ev-tech > summary::before { content: '▸'; font-size: 0.85em; transition: transform var(--fi-transition); }
+.fi-ev-tech[open] > summary::before { transform: rotate(90deg); }
+.fi-ev-tech > summary::-webkit-details-marker { display: none; }
+.fi-ev-tech > summary:hover { color: var(--fi-text-muted); }
+.fi-ev-tech-body {
+    margin-top: 6px; padding: 8px 10px; border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); display: grid; gap: 3px;
+}
+.fi-ev-tech-body > div { font-size: 0.76em; color: var(--fi-text-muted); word-break: break-all; }
+.fi-ev-tech-k { font-weight: 600; color: var(--fi-text-faint); margin-right: 4px; }
+.fi-ev-tech-body code {
+    font-family: var(--fi-font-mono);
+    font-size: 0.95em; color: var(--fi-text-muted);
+}
+
+.fi-ev-cap-note {
+    font-size: 0.78em; color: var(--fi-text-faint);
+    font-style: italic; margin-bottom: 8px;
+}
+
+.fi-ev-rsn-list { list-style: none; margin: 0; padding: 0; }
+.fi-ev-rsn-item {
+    padding: 12px 14px; border-radius: var(--fi-radius-sm);
+    border-left: 3px solid var(--fi-warn-border);
+    background: var(--fi-warn-bg); margin-bottom: 8px;
+}
+.fi-ev-rsn-hdr { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+.fi-ev-rsn-type {
+    display: inline-flex; align-items: center;
+    padding: 2px 7px; border-radius: var(--fi-radius-sm);
+    font-family: var(--fi-font-mono);
+    font-size: 0.7em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
+    white-space: nowrap;
+}
+.fi-ev-rsn-type--bare_filename        { background: var(--fi-warn-bg); color: var(--fi-warn-text); }
+.fi-ev-rsn-type--partial_path         { background: color-mix(in srgb, var(--fi-warn-bg) 60%, var(--fi-danger-bg)); color: var(--fi-warn-text); }
+.fi-ev-rsn-type--dynamic_construction { background: var(--fi-danger-bg); color: var(--fi-danger-text); }
+.fi-ev-rsn-type--ambiguous_match      { background: color-mix(in srgb, var(--fi-accent) 12%, var(--fi-surface-2)); color: var(--fi-accent-h); }
+.fi-ev-rsn-loc { font-family: var(--fi-font-mono); font-size: 0.84em; color: var(--fi-text-muted); }
+.fi-ev-rsn-cands { font-size: 0.78em; font-style: italic; color: var(--fi-warn-text); }
+.fi-ev-rsn-snip {
+    font-family: var(--fi-font-mono); font-size: 0.82em;
+    background: var(--fi-surface-2); padding: 4px 8px; border-radius: var(--fi-radius-sm);
+    display: block; margin: 6px 0;
+    color: var(--fi-text-muted); word-break: break-all;
+}
+.fi-ev-rsn-expl { font-family: var(--fi-font-display); font-style: italic; font-size: 0.86em; color: var(--fi-text-muted); line-height: 1.5; }
+
+.fi-ev-no-refs {
+    padding: 14px 16px;
+    background: var(--fi-danger-bg);
+    border: 1px solid var(--fi-danger-border);
+    border-radius: var(--fi-radius-sm);
+    font-size: 0.86em; line-height: 1.65;
+    color: var(--fi-danger-text);
+}
+
+.fi-ev-loading, .fi-ev-error {
+    text-align: center; padding: 48px 20px;
+    color: var(--fi-text-muted); font-size: 0.88em;
+}
+.fi-ev-error { color: var(--fi-danger-text); }
+
+.fi-ev-trigger, .fi-usage-link {
+    display: inline-flex; align-items: center; gap: 3px;
+    padding: 2px 9px; font-size: 0.7em; font-weight: 600;
+    font-family: var(--fi-font-mono); text-transform: uppercase; letter-spacing: 0.03em;
+    border-radius: var(--fi-radius-sm); border: 1px solid var(--fi-border);
+    background: none; cursor: pointer; white-space: nowrap; margin-left: 5px;
+    color: var(--fi-text-muted); vertical-align: middle; text-decoration: none;
+    transition: background var(--fi-transition), border-color var(--fi-transition), color var(--fi-transition);
+}
+.fi-ev-trigger:hover, .fi-usage-link:hover { background: var(--fi-surface-2); border-color: var(--fi-accent); color: var(--fi-accent); }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+</style>
+
+<!-- ── Header buttons ──────────────────────────────────────────────────── -->
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php if ($hasRun): ?>
+        <a href="<?= htmlspecialchars($rerunUrl($scanMode)) ?>" id="fi-rerun-link"
+           class="fi-header-link header_icon">
+            <?= sprintf($L['nav_rerun'], htmlspecialchars($scanMode->label())) ?>
+        </a>
+        <a href="<?= htmlspecialchars($moduleUrl) ?>" class="fi-header-link">
+            <?= $L['nav_new_scan'] ?>
+        </a>
+        <?php else: ?>
+        <a href="<?= htmlspecialchars($moduleUrl) ?>" class="fi-header-link header_icon is-active" aria-current="page">
+            <?= $L['nav_module'] ?>
+        </a>
+        <?php endif; ?>
+        <a href="<?= htmlspecialchars($usageUrl) ?>" class="fi-header-link">
+            <?= $L['nav_usage'] ?? '🔎 Usage Explorer' ?>
+        </a>
+        <a href="<?= htmlspecialchars($minifyUrl) ?>" class="fi-header-link">
+            <?= $L['nav_minify'] ?? '🗜 Minify' ?>
+        </a>
+        <a href="<?= htmlspecialchars($imagesUrl) ?>" class="fi-header-link">
+            <?= $L['nav_images'] ?? '🖼 Optimize Images' ?>
+        </a>
+        <a href="<?= htmlspecialchars($historyUrl) ?>" class="fi-header-link">
+            <?= $L['nav_history'] ?>
+        </a>
+        <a href="<?= htmlspecialchars(($this->binUrl ?? '') ?: ($this->moduleUrl ?? '') . '&view=bin') ?>" class="fi-header-link">
+            <?= $L['nav_bin'] ?? '🗑 Bin' ?>
+            <?php if ($binCount > 0): ?><span class="fi-nav-badge"><?= $binCount ?></span><?php endif; ?>
+        </a>
+        <a href="<?= htmlspecialchars(($this->settingsUrl ?? '') ?: ($this->moduleUrl ?? '') . '&view=settings') ?>" class="fi-header-link">
+            <?= $L['nav_settings'] ?? '⚙ Ignore Rules' ?>
+        </a>
+        <a href="<?= htmlspecialchars($this->licenseUrl ?? '') ?>" class="fi-header-link">
+            <?= $L['nav_license'] ?? '🔑 Licence' ?>
+        </a>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['page_title'] ?></h2>
+
+<div class="fi-wrap">
+
+<div id="fi-sync-overlay" class="fi-sync-overlay" hidden>
+    <div class="fi-sync-overlay-box">
+        <div class="fi-sync-spinner" aria-hidden="true"></div>
+        <div class="fi-sync-overlay-text"><?= htmlspecialchars($L['sync_scanning'] ?? 'Scanning your files…') ?></div>
+    </div>
+</div>
+
+<?php if (isset($this->inlineError) && '' !== $this->inlineError): ?>
+    <div class="fi-alert fi-alert--error"><span class="fi-alert-icon" aria-hidden="true">⚠</span><div><?= htmlspecialchars($this->inlineError) ?></div></div>
+<?php endif; ?>
+
+<?php if (!$hasRun): ?>
+<!-- ═══════════════ LANDING PAGE ═══════════════════════════════════════ -->
+<form id="fi-mode-form" method="get" action="<?= htmlspecialchars($this->moduleUrl) ?>">
+    <input type="hidden" name="do" value="file_inspector">
+    <input type="hidden" name="scan" value="run">
+    <input type="hidden" name="mode" id="fi-mode-input" value="normal">
+
+    <div class="fi-landing">
+        <div class="fi-landing-hero">🔍</div>
+        <div class="fi-landing-title"><?= $L['landing_title'] ?></div>
+        <p class="fi-landing-sub"><?= $L['landing_desc'] ?></p>
+
+        <div class="fi-mode-cards" id="fi-mode-cards">
+            <?php foreach (ScanMode::cases() as $mode): ?>
+            <?php $isNormal = $mode === ScanMode::Normal; ?>
+            <?php $isLocked = !$isNormal && !($this->isPro ?? false); ?>
+            <label class="fi-mode-card <?= $isNormal ? 'selected' : '' ?> <?= $isLocked ? 'fi-mode-card--locked' : '' ?>"
+                   data-mode="<?= htmlspecialchars($mode->value) ?>">
+                <input type="radio" name="_fi_mode" value="<?= htmlspecialchars($mode->value) ?>"
+                       <?= $isNormal ? 'checked' : '' ?>>
+                <div class="fi-mode-icon"><?= $isNormal ? '⚡' : '🔬' ?></div>
+                <div class="fi-mode-pill <?= $isLocked ? 'fi-mode-pill--pro' : ($isNormal ? 'fi-mode-pill--fast' : 'fi-mode-pill--slow') ?>">
+                    <?= $isLocked ? ($L['mode_pill_pro'] ?? '🔒 Pro') : ($isNormal ? $L['mode_pill_fast'] : $L['mode_pill_slow']) ?>
+                </div>
+                <div class="fi-mode-title"><?= htmlspecialchars($mode->label()) ?></div>
+                <div class="fi-mode-desc"><?= htmlspecialchars($mode->description()) ?></div>
+            </label>
+            <?php endforeach; ?>
+        </div>
+
+        <button type="button" class="fi-start-btn" id="fi-start-btn">
+            <?= $L['btn_start_scan'] ?>
+        </button>
+    </div>
+</form>
+
+<?php
+/** @var \Vtinnovations\FileInspector\Dto\ScanRecord|null $dashLastScan */
+$dashLastScan  = $this->dashLastScan ?? null;
+$dashScanCount = (int) ($this->dashScanCount ?? 0);
+?>
+<?php if (null !== $dashLastScan): ?>
+<!-- ── Dashboard: recap of the most recent scan + quick actions ───────── -->
+<section class="fi-section" id="fi-dashboard" style="margin-top:28px;">
+    <h3 class="fi-section-title">📊 <?= htmlspecialchars($L['dash_title'] ?? 'At a glance') ?></h3>
+
+    <div class="fi-stats">
+        <div class="fi-stat-card fi-stat-card--accent">
+            <span class="fi-stat-icon" aria-hidden="true">🗂️</span>
+            <div class="fi-stat-value"><?= number_format($dashScanCount) ?></div>
+            <div class="fi-stat-label"><?= htmlspecialchars($L['dash_total_scans'] ?? 'Total scans') ?></div>
+        </div>
+        <div class="fi-stat-card fi-stat-card--ok">
+            <span class="fi-stat-icon" aria-hidden="true">✅</span>
+            <div class="fi-stat-value"><?= number_format($dashLastScan->referencedCount) ?></div>
+            <div class="fi-stat-label"><?= htmlspecialchars($L['dash_referenced'] ?? 'Referenced') ?></div>
+        </div>
+        <div class="fi-stat-card fi-stat-card--warn">
+            <span class="fi-stat-icon" aria-hidden="true">⚠️</span>
+            <div class="fi-stat-value"><?= number_format($dashLastScan->uncertainCount) ?></div>
+            <div class="fi-stat-label"><?= htmlspecialchars($L['dash_uncertain'] ?? 'Uncertain') ?></div>
+        </div>
+        <div class="fi-stat-card fi-stat-card--danger">
+            <span class="fi-stat-icon" aria-hidden="true">🗑️</span>
+            <div class="fi-stat-value"><?= number_format($dashLastScan->unreferencedCount) ?></div>
+            <div class="fi-stat-label"><?= htmlspecialchars($L['dash_no_refs'] ?? 'No references found') ?></div>
+        </div>
+        <div class="fi-stat-card fi-stat-card--neutral">
+            <span class="fi-stat-icon" aria-hidden="true">💾</span>
+            <div class="fi-stat-value" style="font-size:1.4em;"><?= $dashLastScan->unreferencedBytes > 0 ? System::getReadableSize($dashLastScan->unreferencedBytes) : '—' ?></div>
+            <div class="fi-stat-label"><?= htmlspecialchars($L['dash_savings'] ?? 'Potential savings') ?></div>
+        </div>
+    </div>
+
+    <p class="fi-page-sub" style="margin:2px 0 12px;">
+        <?= htmlspecialchars($L['dash_last_scan'] ?? 'Last scan') ?>:
+        <strong><?= htmlspecialchars($dashLastScan->mode->label()) ?></strong>
+        · <?= Date::parse(Config::get('datimFormat'), $dashLastScan->createdAt->getTimestamp()) ?>
+    </p>
+
+    <!-- Only the one action that is not already in the header nav above. -->
+    <div class="fi-empty-actions" style="justify-content:flex-start;">
+        <a class="fi-btn fi-btn-primary" href="<?= htmlspecialchars($this->moduleUrl) ?>&amp;view=scan&amp;id=<?= (int) $dashLastScan->id ?>">
+            🔎 <?= htmlspecialchars($L['dash_view_last'] ?? 'View last scan') ?>
+        </a>
+    </div>
+</section>
+<?php endif; ?>
+
+<!-- ── Async scan progress panel (hidden; shown by JS when scan starts) ── -->
+<div id="fi-progress-wrap" class="fi-progress-wrap" hidden>
+
+    <div class="fi-progress-panel" id="fi-progress-panel">
+        <div class="fi-progress-icon" id="fi-progress-icon">⏳</div>
+        <div class="fi-progress-phase-of" id="fi-progress-phase-of"></div>
+        <div class="fi-progress-label"    id="fi-progress-label"></div>
+        <div class="fi-progress-track">
+            <div class="fi-progress-bar" id="fi-progress-bar"></div>
+        </div>
+        <div class="fi-progress-pct"     id="fi-progress-pct">0%</div>
+        <div class="fi-progress-counter" id="fi-progress-counter"></div>
+        <div id="fi-progress-error" class="fi-progress-error" hidden></div>
+        <button type="button" class="fi-progress-cancel" id="fi-progress-cancel">
+            <?= htmlspecialchars($L['async_btn_cancel'] ?? 'Cancel') ?>
+        </button>
+    </div>
+
+    <div class="fi-conflict-panel" id="fi-conflict-panel" hidden>
+        <div class="fi-conflict-title"><?= htmlspecialchars($L['async_conflict_title'] ?? '') ?></div>
+        <div class="fi-conflict-desc"><?= htmlspecialchars($L['async_conflict_msg'] ?? '') ?></div>
+        <div class="fi-conflict-actions">
+            <button type="button" class="fi-conflict-btn fi-conflict-btn--resume" id="fi-conflict-resume">
+                <?= htmlspecialchars($L['async_btn_resume'] ?? 'Resume') ?>
+            </button>
+            <button type="button" class="fi-conflict-btn fi-conflict-btn--new" id="fi-conflict-new">
+                <?= htmlspecialchars($L['async_btn_new_scan'] ?? 'New Scan') ?>
+            </button>
+        </div>
+    </div>
+
+</div>
+
+<!-- ── Scanner limitations panel (landing page) ────────────────────── -->
+<details class="fi-limits-panel" style="margin-top:28px;">
+    <summary class="fi-limits-summary">
+        <span class="fi-limits-icon">ℹ</span>
+        <span><?= $L['info_title'] ?></span>
+    </summary>
+    <div class="fi-limits-body">
+        <p class="fi-limits-intro"><?= $L['info_intro'] ?></p>
+        <div class="fi-limits-grid">
+            <div class="fi-limits-item fi-limits-item--ok">
+                <div class="fi-limits-badge"><?= $L['info_status_referenced'] ?></div>
+                <p><?= $L['info_status_referenced_desc'] ?></p>
+            </div>
+            <div class="fi-limits-item fi-limits-item--warn">
+                <div class="fi-limits-badge"><?= $L['info_status_uncertain'] ?></div>
+                <p><?= $L['info_status_uncertain_desc'] ?></p>
+            </div>
+            <div class="fi-limits-item fi-limits-item--danger">
+                <div class="fi-limits-badge"><?= $L['info_status_no_refs'] ?></div>
+                <p><?= $L['info_status_no_refs_desc'] ?></p>
+            </div>
+        </div>
+        <div class="fi-limits-caveats">
+            <?= $L['info_cannot_detect'] ?>
+            <ul>
+                <li><?= $L['info_item_1'] ?></li>
+                <li><?= $L['info_item_2'] ?></li>
+                <li><?= $L['info_item_3'] ?></li>
+                <li><?= $L['info_item_4'] ?></li>
+            </ul>
+            <?= $L['info_export_hint'] ?>
+        </div>
+    </div>
+</details>
+
+<?php elseif (null === $report): ?>
+    <div class="fi-alert fi-alert--error"><span class="fi-alert-icon" aria-hidden="true">⚠</span><div><?= $L['error_scan_failed'] ?></div></div>
+
+<?php else: ?>
+<!-- ═══════════════ RESULTS PAGE ════════════════════════════════════════ -->
+
+<!-- ── Docket header — case identity strip ─────────────────────────── -->
+<div class="fi-docket">
+    <div class="fi-docket-top">
+        <div class="fi-docket-brand">
+            <span class="fi-docket-seal" aria-hidden="true">FI</span>
+            <p class="fi-docket-eyebrow"><?= htmlspecialchars($L['docket_eyebrow'] ?? 'File Inspector — Scan Report') ?></p>
+        </div>
+        <div class="fi-docket-meta">
+            <div class="fi-docket-case">
+                <?= htmlspecialchars($L['docket_scan_label'] ?? 'Scan') ?><?php if (null !== $scanId): ?> № <?= str_pad((string) $scanId, 4, '0', STR_PAD_LEFT) ?><?php endif; ?>
+            </div>
+            <div><?= Date::parse(Config::get('datimFormat'), $report->scannedAt->getTimestamp()) ?></div>
+        </div>
+    </div>
+    <hr class="fi-docket-rule">
+    <div class="fi-docket-bottom">
+        <span class="fi-mode-badge fi-mode-badge--<?= htmlspecialchars($scanMode->value) ?>"><?= htmlspecialchars($scanMode->label()) ?></span>
+        <span class="fi-docket-duration"><?= number_format($report->durationSeconds, 2) ?>&nbsp;s</span>
+    </div>
+</div>
+
+<?php if ($isHistorical): ?>
+<div class="fi-historical-banner">
+    <span class="fi-historical-icon">🕐</span>
+    <span>
+        <strong><?= $L['historical_scan'] ?></strong> <?= $L['historical_from'] ?>
+        <?= Date::parse(Config::get('datimFormat'), $report->scannedAt->getTimestamp()) ?>
+        — <?= htmlspecialchars($scanMode->label()) ?>,
+        <?= $L['historical_completed_in'] ?> <?= number_format($report->durationSeconds, 2) ?>&nbsp;s.
+        <a href="<?= htmlspecialchars($rerunUrl($scanMode)) ?>" id="fi-run-fresh-link" style="color:var(--fi-accent)"><?= $L['historical_run_fresh'] ?></a>
+    </span>
+</div>
+<?php endif; ?>
+
+<!-- Stat cards -->
+<div class="fi-stats">
+    <div class="fi-stat-card fi-stat-card--neutral">
+        <span class="fi-stat-icon">📁</span>
+        <div class="fi-stat-value" data-fi-count="<?= $report->totalFiles ?>"><?= number_format($report->totalFiles) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_files_scanned'] ?></div>
+    </div>
+    <div class="fi-stat-card fi-stat-card--ok">
+        <span class="fi-stat-icon">✅</span>
+        <div class="fi-stat-value" data-fi-count="<?= $report->referencedCount ?>"><?= number_format($report->referencedCount) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_referenced'] ?></div>
+    </div>
+    <div class="fi-stat-card fi-stat-card--warn">
+        <span class="fi-stat-icon">⚠️</span>
+        <div class="fi-stat-value" data-fi-count="<?= $report->uncertainCount ?>"><?= number_format($report->uncertainCount) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_uncertain'] ?></div>
+    </div>
+    <div class="fi-stat-card fi-stat-card--danger">
+        <span class="fi-stat-icon">🗑️</span>
+        <div class="fi-stat-value" data-fi-count="<?= $report->unreferencedCount ?>"><?= number_format($report->unreferencedCount) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_no_refs'] ?></div>
+    </div>
+    <?php if ($report->unreferencedBytes > 0): ?>
+    <div class="fi-stat-card fi-stat-card--danger">
+        <span class="fi-stat-icon">💾</span>
+        <div class="fi-stat-value" style="font-size:1.4em;"><?= System::getReadableSize($report->unreferencedBytes) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_potential_savings'] ?></div>
+    </div>
+    <?php endif; ?>
+    <?php if ($report->skippedSourceFiles > 0): ?>
+    <div class="fi-stat-card fi-stat-card--neutral">
+        <span class="fi-stat-icon">⏭️</span>
+        <div class="fi-stat-value"><?= number_format($report->skippedSourceFiles) ?></div>
+        <div class="fi-stat-label"><?= $L['stat_skipped_sources'] ?></div>
+        <div style="font-size:0.72em;color:var(--fi-text-faint);margin-top:2px;line-height:1.6;"><?= System::getReadableSize($report->skippedSourceBytes) ?><br><?= $L['stat_skipped_hint'] ?></div>
+    </div>
+    <?php endif; ?>
+</div>
+
+<?php if ([] === $report->results): ?>
+    <div class="fi-empty">
+        <span class="fi-empty-icon" aria-hidden="true">📂</span>
+        <div class="fi-empty-title"><?= htmlspecialchars($L['empty_no_files_title'] ?? 'No files found') ?></div>
+        <p class="fi-empty-text"><?= $L['msg_no_files'] ?></p>
+    </div>
+<?php else: ?>
+
+<form id="fi-form" method="post" action="<?= htmlspecialchars($this->moduleUrl) ?>" data-turbo="false">
+    <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($this->csrfToken) ?>">
+    <input type="hidden" name="fi_mode" value="<?= htmlspecialchars($scanMode->value) ?>">
+
+    <!-- ── Toolbar ────────────────────────────────────────────────────── -->
+    <div class="fi-toolbar">
+        <div class="fi-toolbar-left">
+            <button type="button" class="fi-select-btn" data-sel="all"><?= $L['btn_select_all'] ?></button>
+            <span class="fi-toolbar-sep" aria-hidden="true">|</span>
+            <button type="button" class="fi-select-btn" data-sel="none"><?= $L['btn_select_none'] ?></button>
+            <span class="fi-toolbar-sep" aria-hidden="true">|</span>
+            <button type="button" class="fi-select-btn" data-sel="unreferenced"><?= $L['btn_select_unreferenced'] ?></button>
+            <?php if ($report->uncertainCount > 0): ?>
+            <span class="fi-toolbar-sep" aria-hidden="true">|</span>
+            <button type="button" class="fi-select-btn" data-sel="unreferenced_and_uncertain"><?= $L['btn_select_uncertain'] ?></button>
+            <?php endif; ?>
+            <span class="fi-sel-info" id="fi-sel-info" role="status" aria-live="polite"><?= $L['toolbar_nothing_selected'] ?></span>
+        </div>
+        <div class="fi-toolbar-right">
+            <button type="submit" name="fi_action" value="fi_zip"
+                    class="fi-btn fi-btn-zip fi-action-btn" disabled>
+                <?= $L['btn_zip_export'] ?>
+            </button>
+            <button type="submit" name="fi_action" value="fi_export_delete"
+                    class="fi-btn fi-btn-export-delete fi-action-btn" disabled>
+                <?= $L['btn_export_delete'] ?>
+            </button>
+            <button type="submit" name="fi_action" value="fi_delete"
+                    class="fi-btn fi-btn-delete fi-action-btn" disabled>
+                <?= $L['btn_delete_ellipsis'] ?>
+            </button>
+        </div>
+    </div>
+
+    <!-- ── Uncertain warning ──────────────────────────────────────────── -->
+    <div class="fi-warn-box" id="fi-warn-box">
+        <span class="fi-warn-icon">⚠️</span>
+        <span>
+            <strong><span id="fi-uncertain-count">0</span> <?= $L['warning_uncertain_label'] ?></strong>
+            <?= $L['warning_uncertain_rest'] ?>
+        </span>
+    </div>
+
+    <!-- ── Section head ──────────────────────────────────────────────── -->
+    <div class="fi-section-head">
+        <h3 class="fi-section-title">
+            <?= htmlspecialchars($L['results_section_title'] ?? 'Findings') ?>
+            <span class="fi-section-count"><?= number_format(count($report->results)) ?> <?= htmlspecialchars($L['results_section_of'] ?? 'files') ?></span>
+        </h3>
+    </div>
+
+    <!-- ── Results table ──────────────────────────────────────────────── -->
+    <div class="fi-table-wrap">
+        <table class="fi-table">
+            <thead>
+                <tr>
+                    <th class="fi-col-check" scope="col">
+                        <input type="checkbox" class="fi-cb" id="fi-check-all"
+                               aria-label="<?= htmlspecialchars($L['th_toggle_all']) ?>"
+                               title="<?= htmlspecialchars($L['th_toggle_all']) ?>">
+                    </th>
+                    <th scope="col"><?= $L['th_path'] ?></th>
+                    <th class="fi-col-num" scope="col"><?= $L['th_size'] ?></th>
+                    <th class="fi-col-num" scope="col"><?= $L['th_modified'] ?></th>
+                    <th scope="col"><?= $L['th_status'] ?></th>
+                </tr>
+            </thead>
+            <?php
+            // Grouped by status rather than assumed pre-sorted, so the accordion is correct
+            // regardless of the order UnusedFileScanner/DeepScanRunner happen to return.
+            $resultGroups = [
+                FileStatus::NoReferencesFound->value => [],
+                FileStatus::Uncertain->value         => [],
+                FileStatus::Referenced->value        => [],
+            ];
+            foreach ($report->results as $result) {
+                $resultGroups[$result->status->value][] = $result;
+            }
+            ?>
+            <?php foreach ([FileStatus::NoReferencesFound, FileStatus::Uncertain, FileStatus::Referenced] as $groupStatus): ?>
+            <?php
+            $groupItems = $resultGroups[$groupStatus->value];
+
+            if ([] === $groupItems) {
+                continue;
+            }
+
+            $groupRowCls = match ($groupStatus) {
+                FileStatus::Uncertain         => 'fi-row--uncertain',
+                FileStatus::NoReferencesFound => 'fi-row--unreferenced',
+                default => '',
+            };
+            $groupBadgeCls = match ($groupStatus) {
+                FileStatus::Referenced        => 'fi-badge--referenced',
+                FileStatus::Uncertain         => 'fi-badge--uncertain',
+                FileStatus::NoReferencesFound => 'fi-badge--unreferenced',
+            };
+            $groupIsSelectable = $groupStatus !== FileStatus::Referenced;
+
+            // Referenced files are the least actionable group, so they start collapsed
+            // whenever there is something more relevant to look at first. Every other
+            // group — and Referenced too, when it's the only thing there is — starts open.
+            $groupCollapsed = FileStatus::Referenced === $groupStatus
+                && ($report->unreferencedCount > 0 || $report->uncertainCount > 0);
+            ?>
+            <tbody class="fi-group<?= $groupCollapsed ? ' fi-group--collapsed' : '' ?>" data-fi-group="<?= htmlspecialchars($groupStatus->value) ?>">
+                <tr class="fi-group-row">
+                    <td colspan="5">
+                        <button type="button" class="fi-group-toggle" data-fi-group-toggle
+                                aria-expanded="<?= $groupCollapsed ? 'false' : 'true' ?>">
+                            <span class="fi-group-toggle-icon" aria-hidden="true"></span>
+                            <span class="fi-badge <?= $groupBadgeCls ?>">
+                                <span class="fi-badge-dot" aria-hidden="true"></span>
+                                <?= htmlspecialchars($groupStatus->label()) ?>
+                            </span>
+                            <span class="fi-group-toggle-count"><?= number_format(count($groupItems)) ?> <?= htmlspecialchars($L['results_section_of'] ?? 'files') ?></span>
+                        </button>
+                    </td>
+                </tr>
+                <?php foreach ($groupItems as $result): ?>
+                <?php
+                $rowCls       = $groupRowCls;
+                $badgeCls     = $groupBadgeCls;
+                $isSelectable = $groupIsSelectable;
+                $pathSlashPos = strrpos($result->path, '/');
+                $pathDir      = false !== $pathSlashPos ? substr($result->path, 0, $pathSlashPos + 1) : '';
+                $pathBase     = false !== $pathSlashPos ? substr($result->path, $pathSlashPos + 1) : $result->path;
+                ?>
+                <tr class="<?= $rowCls ?>" data-fi-row>
+                    <td class="fi-col-check">
+                        <?php if ($isSelectable): ?>
+                        <input type="checkbox" class="fi-cb fi-checkbox"
+                               name="fi_sel[<?= htmlspecialchars($result->path) ?>]"
+                               value="<?= htmlspecialchars($result->status->value) ?>"
+                               data-size="<?= $result->size ?>"
+                               data-status="<?= htmlspecialchars($result->status->value) ?>"
+                               aria-label="<?= htmlspecialchars(sprintf($L['cb_select_file'] ?? 'Select %s', $result->path)) ?>">
+                        <?php endif; ?>
+                    </td>
+                    <td><span class="fi-path"><?php if ('' !== $pathDir): ?><span class="fi-path-dir"><?= htmlspecialchars($pathDir) ?></span><?php endif; ?><?= htmlspecialchars($pathBase) ?></span></td>
+                    <td class="fi-col-num"><?= System::getReadableSize($result->size) ?></td>
+                    <td class="fi-col-num"><?= Date::parse(Config::get('dateFormat'), $result->modifiedAt->getTimestamp()) ?></td>
+                    <td>
+                        <span class="fi-badge <?= $badgeCls ?>">
+                            <span class="fi-badge-dot" aria-hidden="true"></span>
+                            <?= htmlspecialchars($result->status->label()) ?>
+                        </span>
+
+                        <?php if (null !== $scanId): ?>
+                        <button type="button" class="fi-ev-trigger"
+                                data-path="<?= htmlspecialchars($result->path, ENT_QUOTES) ?>"
+                                title="<?= htmlspecialchars($L['ev_btn_details'] ?? 'Details') ?>">
+                            <?= htmlspecialchars($L['ev_btn_details'] ?? 'Details') ?>
+                        </button>
+                        <?php if ($result->status !== FileStatus::NoReferencesFound): // No references → nothing to show in the usage report. ?>
+                        <a class="fi-usage-link" href="<?= htmlspecialchars($usageUrl . '&scan=' . $scanId . '&file=' . rawurlencode($result->path)) ?>"
+                           title="<?= htmlspecialchars($L['usage_view_btn'] ?? '🔎 View usage') ?>">
+                            <?= htmlspecialchars($L['usage_view_btn'] ?? '🔎 View usage') ?>
+                        </a>
+                        <?php endif; ?>
+                        <?php elseif ([] !== $result->evidence): ?>
+                        <button type="button" class="fi-detail-toggle fi-detail-toggle--evidence"
+                                aria-expanded="false" data-fi-detail>
+                            <?= sprintf($L['btn_view_evidence'], number_format($result->totalEvidenceCount ?: count($result->evidence))) ?>
+                        </button>
+                        <div class="fi-detail-panel" hidden>
+                            <ul class="fi-detail">
+                                <?php foreach ($result->evidence as $ev): ?>
+                                <li class="fi-ev-item">
+                                    <span class="fi-ev-where"><?= htmlspecialchars($ev->describe()) ?></span>
+                                    <span class="fi-ev-type"> (<?= htmlspecialchars($ev->matchType) ?>)</span>
+                                    <span class="fi-ev-val"><?= htmlspecialchars($ev->matchedValue) ?></span>
+                                </li>
+                                <?php endforeach; ?>
+                                <?php if ($result->totalEvidenceCount > $evCap): ?>
+                                <li class="fi-ev-more-badge">
+                                    <?= sprintf($L['evidence_cap_total'], number_format($result->totalEvidenceCount), $evCap) ?>
+                                </li>
+                                <?php elseif (count($result->evidence) >= $evCap): ?>
+                                <li class="fi-ev-more-badge"><?= sprintf($L['evidence_capped'], $evCap) ?></li>
+                                <?php endif; ?>
+                            </ul>
+                        </div>
+                        <?php elseif ([] !== $result->uncertaintyReasons): ?>
+                        <button type="button" class="fi-detail-toggle fi-detail-toggle--uncertain"
+                                aria-expanded="false" data-fi-detail>
+                            <?= $L['btn_why_uncertain'] ?>
+                        </button>
+                        <div class="fi-detail-panel" hidden>
+                            <div class="fi-uncertain-header">
+                                <span>⚡</span> <?= $L['detail_why_uncertain_hdr'] ?>
+                            </div>
+                            <ul class="fi-detail">
+                                <?php foreach ($result->uncertaintyReasons as $rsn): ?>
+                                <li class="fi-rsn-item">
+                                    <span class="fi-rsn-type fi-rsn-type--<?= htmlspecialchars($rsn->reasonType) ?>">
+                                        <?= htmlspecialchars(str_replace('_', ' ', $rsn->reasonType)) ?>
+                                    </span>
+                                    <span class="fi-rsn-loc"><?= htmlspecialchars($rsn->location) ?></span>
+                                    <?php if ($rsn->candidateCount > 1): ?>
+                                    <span class="fi-rsn-cands">(<?= sprintf($L['rsn_files_share_name'], $rsn->candidateCount) ?>)</span>
+                                    <?php endif; ?>
+                                    <span class="fi-rsn-snip"><?= htmlspecialchars($rsn->snippet) ?></span>
+                                    <span class="fi-rsn-expl"><?= htmlspecialchars($rsn->explanation) ?></span>
+                                </li>
+                                <?php endforeach; ?>
+                                <?php if (count($result->uncertaintyReasons) >= $rsnCap): ?>
+                                <li class="fi-ev-more-badge"><?= sprintf($L['rsn_capped'], $rsnCap) ?></li>
+                                <?php endif; ?>
+                            </ul>
+                        </div>
+                        <?php else: /* NoReferencesFound — show contextual "Why?" */ ?>
+                        <button type="button" class="fi-detail-toggle fi-detail-toggle--why"
+                                aria-expanded="false" data-fi-detail>
+                            <?= $L['btn_why'] ?>
+                        </button>
+                        <div class="fi-detail-panel" hidden>
+                            <div class="fi-no-ref-why">
+                                <?= $scanMode === ScanMode::Deep ? $L['why_no_refs_deep'] : $L['why_no_refs_normal'] ?>
+                            </div>
+                        </div>
+                        <?php endif; ?>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+            <?php endforeach; ?>
+        </table>
+    </div>
+</form>
+
+<?php endif; ?>
+
+<!-- ── Meta footer ─────────────────────────────────────────────────────── -->
+<?php if (!$isHistorical): ?>
+<div class="fi-meta-bar">
+    <span class="fi-meta-chip">🕐 <?= Date::parse(Config::get('datimFormat'), $report->scannedAt->getTimestamp()) ?></span>
+    <span class="fi-meta-chip">⏱ <?= number_format($report->durationSeconds, 2) ?>&nbsp;s</span>
+    <span class="fi-meta-chip">⚙️ <?= htmlspecialchars($scanMode->label()) ?></span>
+</div>
+<?php endif; ?>
+
+<div class="fi-legend">
+    <span class="fi-legend-item">
+        <span class="fi-badge fi-badge--referenced"><span class="fi-badge-dot" aria-hidden="true"></span><?= $L['info_status_referenced'] ?></span>
+        <?= $L['legend_referenced'] ?>
+    </span>
+    <span class="fi-legend-item">
+        <span class="fi-badge fi-badge--uncertain"><span class="fi-badge-dot" aria-hidden="true"></span><?= $L['info_status_uncertain'] ?></span>
+        <?= $L['legend_uncertain'] ?>
+    </span>
+    <span class="fi-legend-item">
+        <span class="fi-badge fi-badge--unreferenced"><span class="fi-badge-dot" aria-hidden="true"></span><?= $L['info_status_no_refs'] ?></span>
+        <?= $L['legend_no_refs'] ?>
+    </span>
+</div>
+
+<!-- ── Evidence Viewer Modal ────────────────────────────────────────────── -->
+<?php if (null !== $scanId): ?>
+<div id="fi-ev-backdrop" class="fi-ev-backdrop" hidden>
+    <div class="fi-ev-modal" role="dialog" aria-modal="true" aria-labelledby="fi-ev-modal-title">
+        <div class="fi-ev-modal-header">
+            <h3 class="fi-ev-modal-title" id="fi-ev-modal-title">
+                <?= htmlspecialchars($L['ev_modal_title'] ?? 'File Evidence') ?>
+            </h3>
+            <button type="button" class="fi-ev-close" id="fi-ev-close"
+                    aria-label="<?= htmlspecialchars($L['ev_close'] ?? 'Close') ?>">✕</button>
+        </div>
+        <div class="fi-ev-modal-body" id="fi-ev-body"></div>
+    </div>
+</div>
+<?php endif; ?>
+
+<!-- ── Scanner limitations (results page) ─────────────────────────── -->
+<details class="fi-limits-panel" style="margin-top:20px;">
+    <summary class="fi-limits-summary">
+        <span class="fi-limits-icon">ℹ</span>
+        <span><?= $L['about_title'] ?></span>
+    </summary>
+    <div class="fi-limits-body">
+        <p class="fi-limits-intro"><?= $L['about_intro'] ?></p>
+        <div class="fi-limits-caveats">
+            <strong><?= $L['about_warning'] ?></strong>
+            <?= $L['about_cannot_detect'] ?>
+            <ul>
+                <li><?= $L['about_item_1'] ?></li>
+                <li><?= $L['about_item_2'] ?></li>
+                <li><?= $L['about_item_3'] ?></li>
+                <li><?= $L['about_item_4'] ?></li>
+                <li><?= $L['about_item_5'] ?></li>
+            </ul>
+            <?= $L['about_deep_scan_note'] ?>
+        </div>
+    </div>
+</details>
+
+<?php endif; ?>
+</div><!-- /.fi-wrap -->
+
+<script>
+var FI_MODULE_URL = <?= json_encode($this->moduleUrl ?? '') ?>;
+var FI_AJAX_URL = <?= json_encode(($this->moduleUrl ?? '') . '&fi_ajax=') ?>;
+var FI_CSRF     = <?= json_encode($this->csrfToken ?? '') ?>;
+var FI_SCAN_ID  = <?= json_encode($scanId) ?>;
+var FI_IS_PRO   = <?= json_encode((bool) ($this->isPro ?? false)) ?>;
+var FI_LANG = {
+    startNormal:      <?= json_encode($L['js_start_normal'] ?? '') ?>,
+    startDeep:        <?= json_encode($L['js_start_deep'] ?? '') ?>,
+    nothingSelected:  <?= json_encode($L['toolbar_nothing_selected'] ?? '') ?>,
+    fileSingular:     <?= json_encode($L['file'] ?? '') ?>,
+    filePlural:       <?= json_encode($L['files'] ?? '') ?>,
+    phases: {
+        collecting_refs:          <?= json_encode($L['async_phase_collecting_refs'] ?? 'Collecting references') ?>,
+        building_css:             <?= json_encode($L['async_phase_building_css'] ?? 'Building CSS graph') ?>,
+        scanning_files:           <?= json_encode($L['async_phase_scanning_files'] ?? 'Scanning files') ?>,
+        analysing_uncertainty:    <?= json_encode($L['async_phase_analysing_uncertainty'] ?? 'Analysing uncertainty') ?>,
+        finalising:               <?= json_encode($L['async_phase_finalising'] ?? 'Saving results') ?>,
+        complete:                 <?= json_encode($L['async_phase_complete'] ?? 'Complete') ?>,
+        failed:                   <?= json_encode($L['async_phase_failed'] ?? 'Failed') ?>
+    },
+    asyncPhaseOf:      <?= json_encode($L['async_phase_of'] ?? 'Phase %d of %d') ?>,
+    asyncItemsOf:      <?= json_encode($L['async_items_of'] ?? '%s of %s') ?>,
+    asyncFilesLabel:   <?= json_encode($L['async_files_label'] ?? 'files processed') ?>,
+    asyncSourcesLabel: <?= json_encode($L['async_sources_label'] ?? 'source files analysed') ?>,
+    asyncCompleted:    <?= json_encode($L['async_completed_redirect'] ?? 'Scan complete — loading results…') ?>,
+    asyncErrorTitle:   <?= json_encode($L['async_error_title'] ?? 'Scan error') ?>,
+    evFileStatus:          <?= json_encode($L['ev_file_status'] ?? 'Status') ?>,
+    evFileSize:            <?= json_encode($L['ev_file_size'] ?? 'Size') ?>,
+    evFileModified:        <?= json_encode($L['ev_file_modified'] ?? 'Last modified') ?>,
+    evUuid:                <?= json_encode($L['ev_uuid'] ?? 'DBAFS UUID') ?>,
+    evSectionEvidence:     <?= json_encode($L['ev_section_evidence'] ?? 'References found') ?>,
+    evSectionUncertainty:  <?= json_encode($L['ev_section_uncertainty'] ?? 'Uncertainty indicators') ?>,
+    evSectionNoRefs:       <?= json_encode($L['ev_section_no_refs'] ?? 'Analysis result') ?>,
+    evTotalHint:           <?= json_encode($L['ev_total_hint'] ?? 'Showing %d of %d total references (capped)') ?>,
+    evRsnCandidates:       <?= json_encode($L['ev_rsn_candidates'] ?? '%d files share this filename') ?>,
+    evNoRefsBody:          <?= json_encode($L['ev_no_refs_body'] ?? 'No references discovered during this scan.') ?>,
+    evLoading:             <?= json_encode($L['ev_loading'] ?? 'Loading evidence…') ?>,
+    evError:               <?= json_encode($L['ev_error'] ?? 'Could not load evidence data.') ?>,
+    evConfidenceHigh:      <?= json_encode($L['ev_confidence_high'] ?? 'High confidence — confirmed reference found') ?>,
+    evConfidenceUncertain: <?= json_encode($L['ev_confidence_uncertain'] ?? 'Uncertain — review carefully before deleting') ?>,
+    evConfidenceNone:      <?= json_encode($L['ev_confidence_none'] ?? 'No references detected — deletion candidate') ?>,
+    evTechDetails:         <?= json_encode($L['ev_tech_details'] ?? 'Technical details') ?>,
+    evTechSource:          <?= json_encode($L['ev_tech_source'] ?? 'Source:') ?>,
+    evTechMatchType:       <?= json_encode($L['ev_tech_match_type'] ?? 'Match type:') ?>,
+    evTechValue:           <?= json_encode($L['ev_tech_value'] ?? 'Matched value:') ?>
+};
+(function () {
+'use strict';
+
+/* ── Count-up animation for stat cards ─────────────────────────────────── */
+document.querySelectorAll('[data-fi-count]').forEach(function (el) {
+    var target = parseInt(el.getAttribute('data-fi-count'), 10);
+    if (target === 0 || target > 9999) return; // skip animation for 0 or very large
+    var start  = 0;
+    var dur    = Math.min(900, target * 2); // scale with target, cap at 900ms
+    var startT = null;
+    function step(ts) {
+        if (!startT) startT = ts;
+        var pct = Math.min((ts - startT) / dur, 1);
+        // ease-out cubic
+        var ease = 1 - Math.pow(1 - pct, 3);
+        el.textContent = Math.round(start + (target - start) * ease).toLocaleString();
+        if (pct < 1) requestAnimationFrame(step);
+        else el.textContent = target.toLocaleString();
+    }
+    requestAnimationFrame(step);
+});
+
+/* ── Landing-page mode card selection ─────────────────────────────────── */
+var cards     = document.querySelectorAll('.fi-mode-card');
+var modeInput = document.getElementById('fi-mode-input');
+var startBtn  = document.getElementById('fi-start-btn');
+
+cards.forEach(function (card) {
+    card.addEventListener('click', function () {
+        var mode = card.getAttribute('data-mode');
+
+        // Deep Scan is Pro-only; keep free users on Normal and send them to the
+        // license page instead of selecting a locked mode.
+        if (mode === 'deep' && !FI_IS_PRO) {
+            window.location.href = <?= json_encode($this->licenseUrl ?? '') ?>;
+            return;
+        }
+
+        cards.forEach(function (c) { c.classList.remove('selected'); });
+        card.classList.add('selected');
+        if (modeInput) modeInput.value = mode;
+        if (startBtn) startBtn.textContent = mode === 'deep' ? FI_LANG.startDeep : FI_LANG.startNormal;
+    });
+});
+
+/* ── Async scan — progress engine ─────────────────────────────────────── */
+(function () {
+    var wrap        = document.getElementById('fi-progress-wrap');
+    var progressPnl = document.getElementById('fi-progress-panel');
+    var conflictPnl = document.getElementById('fi-conflict-panel');
+    var icon        = document.getElementById('fi-progress-icon');
+    var phaseOf     = document.getElementById('fi-progress-phase-of');
+    var lbl         = document.getElementById('fi-progress-label');
+    var bar         = document.getElementById('fi-progress-bar');
+    var pct         = document.getElementById('fi-progress-pct');
+    var counter     = document.getElementById('fi-progress-counter');
+    var errBox      = document.getElementById('fi-progress-error');
+    var cancelBtn   = document.getElementById('fi-progress-cancel');
+    var resumeBtn   = document.getElementById('fi-conflict-resume');
+    var newBtn      = document.getElementById('fi-conflict-new');
+    var landingForm = document.getElementById('fi-mode-form');
+    var syncOverlay = document.getElementById('fi-sync-overlay');
+    var rerunLink   = document.getElementById('fi-rerun-link');
+    var freshLink   = document.getElementById('fi-run-fresh-link');
+
+    if (!wrap || !startBtn) return;
+
+    // Free tier has no async progress panel — the scan runs synchronously in
+    // the same page load, so a fast scan can look like nothing happened.
+    // Show a lightweight overlay for the duration of that navigation instead.
+    function showSyncOverlay() {
+        if (!syncOverlay) return;
+        syncOverlay.removeAttribute('hidden');
+        startBtn.disabled = true;
+    }
+
+    [rerunLink, freshLink].forEach(function (link) {
+        if (!link) return;
+        link.addEventListener('click', function () {
+            if (!FI_IS_PRO) showSyncOverlay();
+        });
+    });
+
+    var currentJobId  = null;
+    var pollTimer     = null;
+    var conflictJobId = null;
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    function ajaxGet(url, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.onload = function () {
+            try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+        };
+        xhr.onerror = function () { cb(new Error('Network error')); };
+        xhr.send();
+    }
+
+    function ajaxPost(url, data, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+        xhr.onload = function () {
+            try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+        };
+        xhr.onerror = function () { cb(new Error('Network error')); };
+        var params = Object.keys(data).map(function (k) {
+            return encodeURIComponent(k) + '=' + encodeURIComponent(data[k]);
+        }).join('&');
+        xhr.send(params);
+    }
+
+    function formatNum(n) { return n.toLocaleString(); }
+
+    function phaseLabel(key) {
+        return (FI_LANG.phases && FI_LANG.phases[key]) || key;
+    }
+
+    // ── UI update ────────────────────────────────────────────────────────────
+
+    function applyProgress(data) {
+        var p = Math.max(0, Math.min(100, data.progressPercent || 0));
+        bar.style.width = p + '%';
+        pct.textContent = p.toFixed(1) + '%';
+
+        var phNo    = data.phaseNumber || 0;
+        var phTotal = data.totalPhases || 0;
+        phaseOf.textContent = phNo > 0
+            ? FI_LANG.asyncPhaseOf.replace('%d', phNo).replace('%d', phTotal)
+            : '';
+
+        lbl.textContent = phaseLabel(data.phase);
+
+        var processed = data.processedItems || 0;
+        var total     = data.totalItems     || 0;
+        var isSource  = data.phase === 'analysing_uncertainty';
+
+        if (total > 0) {
+            counter.textContent = FI_LANG.asyncItemsOf
+                .replace('%s', formatNum(processed))
+                .replace('%s', formatNum(total))
+                + ' ' + (isSource ? FI_LANG.asyncSourcesLabel : FI_LANG.asyncFilesLabel);
+        } else {
+            counter.textContent = '';
+        }
+    }
+
+    function showProgress(data) {
+        if (!wrap || !progressPnl || !conflictPnl) return;
+        wrap.removeAttribute('hidden');
+        progressPnl.removeAttribute('hidden');
+        conflictPnl.setAttribute('hidden', '');
+        if (errBox) errBox.setAttribute('hidden', '');
+        if (landingForm) landingForm.style.display = 'none';
+        applyProgress(data || {});
+    }
+
+    function showConflict(jobId) {
+        conflictJobId = jobId;
+        if (!wrap || !progressPnl || !conflictPnl) return;
+        wrap.removeAttribute('hidden');
+        progressPnl.setAttribute('hidden', '');
+        conflictPnl.removeAttribute('hidden');
+        if (landingForm) landingForm.style.display = 'none';
+    }
+
+    function showError(msg) {
+        if (!errBox) return;
+        errBox.textContent = msg;
+        errBox.removeAttribute('hidden');
+        icon.textContent = '❌';
+        if (cancelBtn) cancelBtn.textContent = FI_LANG.phases.failed || 'Failed';
+    }
+
+    function restoreLanding() {
+        if (wrap)        wrap.setAttribute('hidden', '');
+        if (landingForm) landingForm.style.display = '';
+        currentJobId  = null;
+        conflictJobId = null;
+        clearTimeout(pollTimer);
+    }
+
+    // ── Polling ───────────────────────────────────────────────────────────────
+
+    function schedulePoll() {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(tick, 1500);
+    }
+
+    function tick() {
+        if (!currentJobId) return;
+        ajaxGet(FI_AJAX_URL + 'tick&job=' + encodeURIComponent(currentJobId), function (err, data) {
+            if (err || !data) { schedulePoll(); return; }
+
+            if (data.status === 'complete') {
+                bar.style.width = '100%';
+                pct.textContent = '100%';
+                lbl.textContent = FI_LANG.asyncCompleted;
+                phaseOf.textContent = '';
+                icon.textContent = '✅';
+                if (cancelBtn) cancelBtn.setAttribute('hidden', '');
+                counter.textContent = '';
+                currentJobId = null;
+
+                // Redirect to results after a brief moment.
+                setTimeout(function () {
+                    var id = data.scanId;
+
+                    if (id) {
+                        window.location.href = FI_MODULE_URL + '&view=scan&id=' + encodeURIComponent(id);
+                        return;
+                    }
+
+                    // The scan finished but its history id never came back. Reloading would drop the
+                    // operator on the landing page, which looks like nothing ran at all; the history
+                    // list is where the scan actually is.
+                    window.location.href = FI_MODULE_URL + '&view=history';
+                }, 800);
+                return;
+            }
+
+            if (data.status === 'failed') {
+                showError(data.error || FI_LANG.asyncErrorTitle);
+                currentJobId = null;
+                return;
+            }
+
+            applyProgress(data);
+            schedulePoll();
+        });
+    }
+
+    // ── Start scan ────────────────────────────────────────────────────────────
+
+    function startScan(mode) {
+        showProgress({phase: 'collecting_refs', progressPercent: 0, phaseNumber: 1,
+                      totalPhases: mode === 'deep' ? 5 : 3, processedItems: 0, totalItems: 0});
+
+        ajaxPost(FI_AJAX_URL + 'start', {
+            mode:          mode,
+            REQUEST_TOKEN: FI_CSRF
+        }, function (err, data) {
+            if (err || !data) { restoreLanding(); return; }
+
+            if (data.status === 'conflict') {
+                showConflict(data.jobId);
+                return;
+            }
+
+            if (data.status === 'started') {
+                currentJobId = data.jobId;
+                schedulePoll();
+                return;
+            }
+
+            restoreLanding();
+        });
+    }
+
+    // Free tier runs Normal Scan through the synchronous ?scan=run path; the
+    // async progress engine and Deep Scan are Pro-only (and server-gated).
+    function runScan(mode) {
+        if (!FI_IS_PRO) {
+            if (modeInput) modeInput.value = 'normal';
+            var form = document.getElementById('fi-mode-form');
+            if (form) { showSyncOverlay(); form.submit(); return; }
+        }
+        startScan(mode);
+    }
+
+    // ── Button wiring ─────────────────────────────────────────────────────────
+
+    startBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        var mode = (modeInput && modeInput.value) || 'normal';
+        runScan(mode);
+    });
+
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', function () {
+            clearTimeout(pollTimer);
+            var jid = currentJobId;
+            currentJobId = null;
+            restoreLanding();
+
+            if (jid) {
+                ajaxPost(FI_AJAX_URL + 'cancel', {job: jid, REQUEST_TOKEN: FI_CSRF}, function () {});
+            }
+        });
+    }
+
+    if (resumeBtn) {
+        resumeBtn.addEventListener('click', function () {
+            if (!conflictJobId) return;
+            currentJobId  = conflictJobId;
+            conflictJobId = null;
+            showProgress({phase: 'collecting_refs', progressPercent: 0});
+            tick();
+        });
+    }
+
+    if (newBtn) {
+        newBtn.addEventListener('click', function () {
+            var jid = conflictJobId;
+            conflictJobId = null;
+            restoreLanding();
+
+            // Cancel the existing scan before starting a new one.
+            if (jid) {
+                ajaxPost(FI_AJAX_URL + 'cancel', {job: jid, REQUEST_TOKEN: FI_CSRF}, function () {});
+            }
+        });
+    }
+
+    // ── Auto-start a scan when arriving from a "Re-run" / "Run fresh" link ────
+    // The results page links here with ?fi_autostart=<mode> so the scan runs
+    // through the async progress engine instead of the legacy synchronous path.
+    try {
+        var autoUrl  = new URL(window.location.href);
+        var autoMode = autoUrl.searchParams.get('fi_autostart');
+
+        if ('normal' === autoMode || 'deep' === autoMode) {
+            // Strip the param so a manual reload doesn't silently re-trigger.
+            autoUrl.searchParams.delete('fi_autostart');
+            if (window.history && window.history.replaceState) {
+                window.history.replaceState(null, '', autoUrl.toString());
+            }
+
+            // Reflect the chosen mode in the (hidden) landing form, then start.
+            if (modeInput) modeInput.value = autoMode;
+            runScan(autoMode);
+            return;
+        }
+    } catch (e) { /* URL API unavailable — fall through to the status probe. */ }
+
+    // ── Resume on page load if a scan is still running ────────────────────────
+    ajaxGet(FI_AJAX_URL + 'status', function (err, data) {
+        if (err || !data || data.status !== 'running') return;
+        // A scan is already running; offer to resume it.
+        showConflict(data.jobId);
+    });
+
+}());
+
+/* ── Results form logic ─────────────────────────────────────────────────── */
+var form = document.getElementById('fi-form');
+if (!form) return;
+
+var checkboxes  = Array.from(form.querySelectorAll('.fi-checkbox'));
+var headerCb    = document.getElementById('fi-check-all');
+var selInfo     = document.getElementById('fi-sel-info');
+var warnBox     = document.getElementById('fi-warn-box');
+var warnCount   = document.getElementById('fi-uncertain-count');
+var actionBtns  = Array.from(form.querySelectorAll('.fi-action-btn'));
+
+function fmtBytes(b) {
+    if (b < 1024)       return b + ' B';
+    if (b < 1048576)    return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+}
+
+/* Expands/collapses one results-accordion group; keeps the chevron in sync. */
+function setGroupCollapsed(tbody, collapsed) {
+    if (!tbody) return;
+    var toggle = tbody.querySelector('[data-fi-group-toggle]');
+    tbody.classList.toggle('fi-group--collapsed', collapsed);
+    if (toggle) toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+}
+
+function updateState() {
+    var n = 0, bytes = 0, uncertain = 0;
+    checkboxes.forEach(function (cb) {
+        var row = cb.closest('tr');
+        if (cb.checked) {
+            n++;
+            bytes += parseInt(cb.dataset.size || '0', 10);
+            if (cb.dataset.status === 'UNCERTAIN') uncertain++;
+            row.classList.add('fi-row--selected');
+            // A checked file should never be sitting inside a collapsed group where it can't be seen.
+            setGroupCollapsed(row.closest('tbody'), false);
+        } else {
+            row.classList.remove('fi-row--selected');
+        }
+    });
+
+    var txt = n === 0 ? FI_LANG.nothingSelected
+            : n + ' ' + (n !== 1 ? FI_LANG.filePlural : FI_LANG.fileSingular) + ' — ' + fmtBytes(bytes);
+
+    if (selInfo) {
+        selInfo.textContent = txt;
+        selInfo.classList.toggle('has-selection', n > 0);
+    }
+
+    if (warnBox) {
+        warnBox.classList.toggle('visible', uncertain > 0);
+        if (warnCount) warnCount.textContent = String(uncertain);
+    }
+
+    actionBtns.forEach(function (btn) { btn.disabled = n === 0; });
+
+    // Header checkbox tri-state
+    if (headerCb) {
+        if (n === 0) {
+            headerCb.checked = false; headerCb.indeterminate = false;
+        } else if (n === checkboxes.length) {
+            headerCb.checked = true;  headerCb.indeterminate = false;
+        } else {
+            headerCb.checked = false; headerCb.indeterminate = true;
+        }
+    }
+}
+
+if (headerCb) {
+    headerCb.addEventListener('change', function () {
+        checkboxes.forEach(function (cb) { cb.checked = headerCb.checked; });
+        updateState();
+    });
+}
+
+checkboxes.forEach(function (cb) { cb.addEventListener('change', updateState); });
+
+document.querySelectorAll('[data-sel]').forEach(function (btn) {
+    btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        var mode = btn.dataset.sel;
+        checkboxes.forEach(function (cb) {
+            var s = cb.dataset.status;
+            cb.checked = mode === 'all'
+                ? true
+                : mode === 'none'
+                ? false
+                : mode === 'unreferenced'
+                ? s === 'NO_REFERENCES_FOUND'
+                : s === 'NO_REFERENCES_FOUND' || s === 'UNCERTAIN';
+        });
+        updateState();
+    });
+});
+
+/* Normal delete moves files to the bin (recoverable), so it submits straight
+   through with no confirmation prompt — the bin is the safety net. */
+
+/* ── Evidence / detail panel toggles ──────────────────────────────────── */
+document.querySelectorAll('[data-fi-detail]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        var panel = btn.nextElementSibling;
+        var open  = btn.getAttribute('aria-expanded') === 'true';
+        btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+        if (panel) { open ? panel.setAttribute('hidden', '') : panel.removeAttribute('hidden'); }
+    });
+});
+
+/* ── Results accordion (Referenced / Uncertain / No references found) ───── */
+document.querySelectorAll('[data-fi-group-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        setGroupCollapsed(btn.closest('tbody'), btn.getAttribute('aria-expanded') === 'true');
+    });
+});
+
+updateState();
+
+/* ── Sticky toolbar shadow ──────────────────────────────────────────────── */
+var toolbar = form.querySelector('.fi-toolbar');
+if (toolbar) {
+    window.addEventListener('scroll', function () {
+        toolbar.style.boxShadow = window.scrollY > 8
+            ? '0 4px 16px rgba(0,0,0,0.15)'
+            : '';
+    }, { passive: true });
+}
+
+/* ── Evidence Viewer modal ─────────────────────────────────────────────── */
+(function () {
+    var backdrop  = document.getElementById('fi-ev-backdrop');
+    var body      = document.getElementById('fi-ev-body');
+    var closeBtn  = document.getElementById('fi-ev-close');
+
+    if (!backdrop || !FI_SCAN_ID) return;
+
+    function esc(s) {
+        return String(s)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function fmtSize(b) {
+        if (!b || b < 0) return '0 B';
+        var k = 1024, u = ['B', 'KB', 'MB', 'GB'];
+        var i = Math.min(Math.floor(Math.log(b) / Math.log(k)), 3);
+        return parseFloat((b / Math.pow(k, i)).toFixed(i ? 1 : 0)) + ' ' + u[i];
+    }
+
+    function openModal()  { backdrop.hidden = false; document.body.style.overflow = 'hidden'; }
+    function closeModal() { backdrop.hidden = true;  document.body.style.overflow = ''; }
+
+    closeBtn.addEventListener('click', closeModal);
+    backdrop.addEventListener('click', function (e) { if (e.target === backdrop) closeModal(); });
+    document.addEventListener('keydown', function (e) {
+        if (!backdrop.hidden && e.key === 'Escape') { e.preventDefault(); closeModal(); }
+    });
+
+    function xhrGet(url, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.onload = function () { try { cb(null, JSON.parse(xhr.responseText)); } catch (x) { cb(x); } };
+        xhr.onerror = function () { cb(new Error('Network error')); };
+        xhr.send();
+    }
+
+    function renderEvidence(d) {
+        var html = '';
+
+        // ── File metadata ──────────────────────────────────────────────
+        var badgeCls = d.status === 'REFERENCED' ? 'fi-badge--referenced'
+                     : d.status === 'UNCERTAIN'  ? 'fi-badge--uncertain'
+                     : 'fi-badge--unreferenced';
+        var modDate  = d.modifiedAt ? new Date(d.modifiedAt).toLocaleDateString() : '—';
+
+        var pathSlash = String(d.path || '').lastIndexOf('/');
+        var pathDirHtml = pathSlash >= 0
+            ? '<span class="fi-path-dir">' + esc(d.path.slice(0, pathSlash + 1)) + '</span>'
+            : '';
+        var pathBaseHtml = esc(pathSlash >= 0 ? d.path.slice(pathSlash + 1) : d.path);
+
+        html += '<div class="fi-ev-file-meta">';
+        html += '<div class="fi-ev-meta-path">' + pathDirHtml + pathBaseHtml + '</div>';
+        html += '<div class="fi-ev-meta-grid">';
+
+        html += '<div><div class="fi-ev-meta-label">' + esc(FI_LANG.evFileStatus) + '</div>'
+              + '<div class="fi-ev-meta-val"><span class="fi-badge ' + badgeCls
+              + '"><span class="fi-badge-dot"></span>' + esc(d.statusLabel || d.status) + '</span></div></div>';
+
+        html += '<div><div class="fi-ev-meta-label">' + esc(FI_LANG.evFileSize) + '</div>'
+              + '<div class="fi-ev-meta-val">' + esc(fmtSize(d.size)) + '</div></div>';
+
+        html += '<div><div class="fi-ev-meta-label">' + esc(FI_LANG.evFileModified) + '</div>'
+              + '<div class="fi-ev-meta-val">' + esc(modDate) + '</div></div>';
+
+        if (d.uuid) {
+            html += '<div><div class="fi-ev-meta-label">' + esc(FI_LANG.evUuid) + '</div>'
+                  + '<div class="fi-ev-meta-val fi-ev-meta-uuid">' + esc(d.uuid) + '</div></div>';
+        }
+
+        html += '</div></div>';
+
+        // ── Confidence chip ─────────────────────────────────────────────
+        var confCls, confIcon, confText;
+        if (d.status === 'REFERENCED') {
+            confCls = 'high';      confIcon = '✓'; confText = FI_LANG.evConfidenceHigh;
+        } else if (d.status === 'UNCERTAIN') {
+            confCls = 'uncertain'; confIcon = '⚠'; confText = FI_LANG.evConfidenceUncertain;
+        } else {
+            confCls = 'none';      confIcon = '✗'; confText = FI_LANG.evConfidenceNone;
+        }
+        html += '<div class="fi-ev-confidence fi-ev-confidence--' + confCls + '">'
+              + confIcon + ' ' + esc(confText) + '</div>';
+
+        // ── Evidence list ────────────────────────────────────────────────
+        if (d.evidence && d.evidence.length) {
+            html += '<h4 class="fi-ev-section-hdr">' + esc(FI_LANG.evSectionEvidence) + '</h4>';
+
+            if (d.totalEvidenceCount > d.evidence.length) {
+                html += '<div class="fi-ev-cap-note">'
+                      + FI_LANG.evTotalHint.replace('%d', d.evidence.length).replace('%d', d.totalEvidenceCount)
+                      + '</div>';
+            }
+
+            html += '<ul class="fi-ev-list">';
+            d.evidence.forEach(function (ev) {
+                html += '<li class="fi-ev-list-item">'
+                      + '<div class="fi-ev-list-item-hdr">'
+                      + (ev.type ? '<span class="fi-ev-list-type">' + esc(ev.type) + '</span>' : '')
+                      + '<span class="fi-ev-list-kind">' + esc(ev.kind || ev.matchType) + '</span>'
+                      + '</div>'
+                      + '<span class="fi-ev-list-where">' + esc(ev.where || ev.describe) + '</span>';
+
+                // Raw technical data, hidden behind a disclosure for developers.
+                html += '<details class="fi-ev-tech">'
+                      + '<summary>' + esc(FI_LANG.evTechDetails) + '</summary>'
+                      + '<div class="fi-ev-tech-body">'
+                      +   '<div><span class="fi-ev-tech-k">' + esc(FI_LANG.evTechSource) + '</span> '
+                      +     '<code>' + esc(ev.describe) + '</code></div>'
+                      +   '<div><span class="fi-ev-tech-k">' + esc(FI_LANG.evTechMatchType) + '</span> '
+                      +     '<code>' + esc(ev.matchType) + '</code></div>';
+                if (ev.matchedValue) {
+                    html += '<div><span class="fi-ev-tech-k">' + esc(FI_LANG.evTechValue) + '</span> '
+                          + '<code>' + esc(ev.matchedValue) + '</code></div>';
+                }
+                html += '</div></details>';
+                html += '</li>';
+            });
+            html += '</ul>';
+        }
+
+        // ── Uncertainty reasons ──────────────────────────────────────────
+        if (d.uncertaintyReasons && d.uncertaintyReasons.length) {
+            html += '<h4 class="fi-ev-section-hdr" style="margin-top:18px">' + esc(FI_LANG.evSectionUncertainty) + '</h4>';
+            html += '<ul class="fi-ev-rsn-list">';
+            d.uncertaintyReasons.forEach(function (rsn) {
+                html += '<li class="fi-ev-rsn-item">'
+                      + '<div class="fi-ev-rsn-hdr">'
+                      + '<span class="fi-ev-rsn-type fi-ev-rsn-type--' + esc(rsn.reasonType) + '">'
+                      + esc(rsn.reasonType.replace(/_/g, ' ')) + '</span>'
+                      + '<span class="fi-ev-rsn-loc">' + esc(rsn.location) + '</span>';
+                if (rsn.candidateCount > 1) {
+                    html += '<span class="fi-ev-rsn-cands">'
+                          + FI_LANG.evRsnCandidates.replace('%d', rsn.candidateCount)
+                          + '</span>';
+                }
+                html += '</div>';
+                if (rsn.snippet) {
+                    html += '<span class="fi-ev-rsn-snip">' + esc(rsn.snippet) + '</span>';
+                }
+                html += '<span class="fi-ev-rsn-expl">' + esc(rsn.explanation) + '</span>';
+                html += '</li>';
+            });
+            html += '</ul>';
+        }
+
+        // ── No references ─────────────────────────────────────────────────
+        if (d.status === 'NO_REFERENCES_FOUND') {
+            html += '<h4 class="fi-ev-section-hdr" style="margin-top:18px">' + esc(FI_LANG.evSectionNoRefs) + '</h4>';
+            html += '<div class="fi-ev-no-refs">' + esc(FI_LANG.evNoRefsBody) + '</div>';
+        }
+
+        body.innerHTML = html;
+    }
+
+    document.querySelectorAll('.fi-ev-trigger').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var path = btn.getAttribute('data-path');
+            openModal();
+            body.innerHTML = '<div class="fi-ev-loading">' + esc(FI_LANG.evLoading) + '</div>';
+
+            xhrGet(
+                FI_AJAX_URL + 'evidence&scan=' + encodeURIComponent(FI_SCAN_ID)
+                             + '&file=' + encodeURIComponent(path),
+                function (err, data) {
+                    if (err || !data || data.status === 'error') {
+                        body.innerHTML = '<div class="fi-ev-error">' + esc(FI_LANG.evError) + '</div>';
+                        return;
+                    }
+                    renderEvidence(data);
+                }
+            );
+        });
+    });
+}());
+
+}());
+</script>

@@ -1,0 +1,463 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\FileUsageReport;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+$moduleUrl = $this->moduleUrl ?? '';
+$usageUrl  = $this->usageUrl ?? ($moduleUrl . '&view=usage');
+$minifyUrl = $this->minifyUrl ?? ($moduleUrl . '&view=minify');
+$imagesUrl = $this->imagesUrl ?? ($moduleUrl . '&view=images');
+$scanUrl   = $this->scanUrl ?? ($moduleUrl . '&scan=run');
+$hasScan   = (bool) ($this->hasScan ?? false);
+$scanId    = (int) ($this->scanId ?? 0);
+
+/** @var FileUsageReport|null $report */
+$report    = $this->report ?? null;
+$results   = $this->results ?? [];
+$query     = (string) ($this->query ?? '');
+$truncated = (bool) ($this->truncated ?? false);
+
+$activeNav   = $this->activeNav   ?? 'usage';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'   => [$minifyUrl,   $L['nav_minify']   ?? '🗜 Minify'],
+    'images'   => [$imagesUrl,   $L['nav_images']   ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+
+$fileLink = static function (string $path) use ($usageUrl, $scanId): string {
+    return htmlspecialchars($usageUrl . '&scan=' . $scanId . '&file=' . rawurlencode($path));
+};
+$usageLabel = static function (int $n) use ($L): string {
+    if ($n <= 0) {
+        return $L['usage_unused'] ?? 'No references found';
+    }
+
+    return 1 === $n
+        ? ($L['usage_used_in_one'] ?? 'Used in 1 location')
+        : sprintf($L['usage_used_in_many'] ?? 'Used in %s locations', number_format($n));
+};
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 1080px; margin: 0 auto; }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+.fi-u-intro { font-size: 0.9em; color: var(--fi-text-muted); line-height: 1.6; margin: 0 0 18px; max-width: 760px; }
+
+/* Empty state */
+.fi-empty { display: flex; flex-direction: column; align-items: center; padding: 56px 24px; text-align: center; animation: uffFadeUp 0.5s ease; }
+.fi-empty-icon { font-size: 3.2em; margin-bottom: 14px; }
+.fi-empty-title { font-size: 1.1em; font-weight: 600; margin-bottom: 6px; }
+.fi-empty-sub { font-size: 0.9em; color: var(--fi-text-muted); max-width: 380px; line-height: 1.6; margin-bottom: 20px; }
+
+/* Search */
+.fi-search { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 8px; }
+.fi-search-field { flex: 1; min-width: 240px; display: flex; flex-direction: column; gap: 4px; }
+.fi-search-field label { font-size: 0.78em; font-weight: 600; color: var(--fi-text-muted); }
+.fi-search-field input {
+    width: 100%; padding: 9px 12px; font-size: 0.9em;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface); color: var(--fi-text); box-sizing: border-box;
+}
+.fi-search-field input:focus { outline: none; border-color: var(--fi-accent); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
+.fi-search-hint { font-size: 0.78em; color: var(--fi-text-faint); margin: 0 0 18px; }
+
+/* Results table */
+.fi-u-tablewrap { border: 1px solid var(--fi-border); border-radius: var(--fi-radius); overflow: hidden; box-shadow: var(--fi-shadow-sm); }
+.fi-u-table { width: 100%; border-collapse: collapse; font-size: 0.87em; }
+.fi-u-table th { text-align: left; padding: 10px 14px; background: var(--fi-surface-2); color: var(--fi-text-muted); font-weight: 600; font-size: 0.82em; border-bottom: 1px solid var(--fi-border); }
+.fi-u-table td { padding: 10px 14px; border-bottom: 1px solid var(--fi-border); vertical-align: middle; }
+.fi-u-table tr:last-child td { border-bottom: 0; }
+.fi-u-table tbody tr { transition: background var(--fi-transition); }
+.fi-u-table tbody tr:hover { background: var(--fi-surface-2); }
+.fi-u-fname { font-weight: 600; color: var(--fi-text); }
+.fi-u-fpath { font-size: 0.85em; color: var(--fi-text-faint); font-family: ui-monospace, monospace; }
+.fi-col-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fi-u-viewbtn {
+    display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; white-space: nowrap;
+    background: var(--fi-surface-2); color: var(--fi-accent); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm); font-size: 0.85em; font-weight: 600; text-decoration: none;
+    transition: background var(--fi-transition), color var(--fi-transition);
+}
+.fi-u-viewbtn:hover { background: var(--fi-accent); color: #fff; border-color: var(--fi-accent); }
+.fi-u-truncated { font-size: 0.8em; color: var(--fi-text-faint); margin-top: 10px; padding-left: 4px; font-style: italic; }
+.fi-u-emptyrow { padding: 30px; text-align: center; color: var(--fi-text-muted); }
+
+.fi-u-section { background: var(--fi-surface); border: 1px solid var(--fi-border); border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm); margin-bottom: 16px; overflow: hidden; animation: uffFadeUp 0.3s ease; }
+.fi-section-hd { display: flex; align-items: center; gap: 8px; padding: 12px 16px; background: var(--fi-surface-2); border-bottom: 1px solid var(--fi-border); font-weight: 700; font-size: 0.9em; }
+.fi-section-hd .fi-count { margin-left: auto; font-size: 0.82em; font-weight: 600; color: var(--fi-text-faint); }
+.fi-section-bd { padding: 14px 16px; }
+
+/* File info grid */
+.fi-info-grid { display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; font-size: 0.88em; }
+.fi-info-grid dt { color: var(--fi-text-muted); font-weight: 600; }
+.fi-info-grid dd { margin: 0; color: var(--fi-text); font-family: ui-monospace, monospace; word-break: break-all; }
+.fi-missing { color: var(--fi-danger-text); font-size: 0.82em; margin-top: 10px; }
+
+/* Summary chips */
+.fi-summary { display: flex; flex-wrap: wrap; gap: 10px; }
+.fi-sum-chip { display: flex; flex-direction: column; gap: 2px; padding: 10px 16px; min-width: 110px; background: var(--fi-surface-2); border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm); }
+.fi-sum-val { font-size: 1.4em; font-weight: 700; color: var(--fi-text); font-variant-numeric: tabular-nums; }
+.fi-sum-lbl { font-size: 0.76em; color: var(--fi-text-muted); }
+.fi-sum-note { font-size: 0.78em; color: var(--fi-text-faint); margin: 10px 0 0; font-style: italic; }
+
+/* DB references */
+.fi-dbref { border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm); margin-bottom: 12px; overflow: hidden; }
+.fi-dbref:last-child { margin-bottom: 0; }
+.fi-dbref-kind { padding: 8px 14px; background: var(--fi-ok-bg); color: var(--fi-ok-text); font-size: 0.84em; font-weight: 600; border-bottom: 1px solid var(--fi-border); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fi-dbref-kind::before { content: '✓'; font-weight: 700; }
+.fi-dbref-table { margin-left: auto; font-size: 0.8em; font-weight: 500; color: var(--fi-ok-text); opacity: 0.75; }
+.fi-dbref-body { padding: 12px 14px; }
+.fi-hier-heading { font-size: 0.74em; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fi-text-faint); margin: 0 0 8px; font-weight: 700; }
+.fi-hier { list-style: none; margin: 0 0 12px; padding: 0; }
+.fi-hier li { position: relative; padding: 3px 0 3px 22px; font-size: 0.88em; }
+.fi-hier li::before { content: ''; position: absolute; left: 7px; top: 0; bottom: 0; border-left: 2px solid var(--fi-border); }
+.fi-hier li:first-child::before { top: 12px; }
+.fi-hier li:last-child::before { bottom: calc(100% - 12px); }
+.fi-hier li::after { content: ''; position: absolute; left: 7px; top: 12px; width: 9px; border-top: 2px solid var(--fi-border); }
+.fi-hier-type { font-size: 0.78em; color: var(--fi-text-muted); font-weight: 600; }
+.fi-hier-title { color: var(--fi-text); }
+.fi-hier-id { color: var(--fi-text-faint); font-size: 0.82em; }
+.fi-hier li.is-target { font-weight: 600; }
+.fi-hier li.is-target .fi-hier-type { color: var(--fi-accent); }
+.fi-dbref-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 0.84em; padding-top: 10px; border-top: 1px dashed var(--fi-border); }
+.fi-meta-k { color: var(--fi-text-muted); }
+.fi-meta-v { font-family: ui-monospace, monospace; color: var(--fi-text); }
+.fi-edit-btn {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px;
+    background: var(--fi-accent); color: #fff; border-radius: var(--fi-radius-sm);
+    font-size: 0.84em; font-weight: 600; text-decoration: none; white-space: nowrap;
+    transition: background var(--fi-transition), transform 0.1s;
+}
+.fi-edit-btn:hover { background: var(--fi-accent-h); transform: translateY(-1px); }
+.fi-edit-hint { font-size: 0.72em; color: var(--fi-text-faint); }
+
+/* File-based references */
+.fi-fileref { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--fi-border); font-size: 0.86em; }
+.fi-fileref:last-child { border-bottom: 0; }
+.fi-fileref-path { font-family: ui-monospace, monospace; color: var(--fi-text); word-break: break-all; flex: 1; min-width: 200px; }
+.fi-fileref-line { color: var(--fi-text-faint); font-size: 0.85em; white-space: nowrap; }
+.fi-fileref-snippet { font-family: ui-monospace, monospace; font-size: 0.78em; color: var(--fi-text-muted); background: var(--fi-surface-2); border: 1px solid var(--fi-border); border-radius: 4px; padding: 2px 7px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0; }
+.fi-copy-btn {
+    display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; cursor: pointer;
+    background: var(--fi-surface-2); color: var(--fi-text-muted); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm); font-size: 0.8em; white-space: nowrap;
+    transition: background var(--fi-transition), color var(--fi-transition);
+}
+.fi-copy-btn:hover { background: var(--fi-accent); color: #fff; border-color: var(--fi-accent); }
+.fi-copy-btn.is-copied { background: var(--fi-ok-bg); color: var(--fi-ok-text); border-color: var(--fi-ok-border); }
+
+.fi-src-group { margin-bottom: 14px; }
+.fi-src-group:last-child { margin-bottom: 0; }
+.fi-src-group-hd { font-size: 0.8em; font-weight: 700; color: var(--fi-text-muted); margin: 0 0 4px; text-transform: uppercase; letter-spacing: 0.03em; }
+.fi-none { font-size: 0.86em; color: var(--fi-text-faint); font-style: italic; margin: 0; }
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['usage_page_title'] ?? 'File Usage Explorer' ?></h2>
+
+<div class="fi-wrap">
+
+<?php if (!$hasScan): ?>
+    <!-- ───────────── No scan data ───────────── -->
+    <div class="fi-empty">
+        <div class="fi-empty-icon">🗂️</div>
+        <div class="fi-empty-title"><?= $L['usage_no_scan_title'] ?? 'No scan data yet' ?></div>
+        <p class="fi-empty-sub"><?= $L['usage_no_scan_sub'] ?? 'Please run a scan first.' ?></p>
+        <a href="<?= htmlspecialchars($scanUrl) ?>" class="fi-btn fi-btn-primary"><?= $L['usage_run_scan_btn'] ?? '▶ Run a scan' ?></a>
+    </div>
+
+<?php elseif (null !== $report): ?>
+    <!-- ───────────── Single-file usage report ───────────── -->
+    <!-- Distinct from the persistent nav's "Usage Explorer" link: this returns to the exact
+         search/scan this report was opened from, not just the Usage Explorer landing view. -->
+    <a href="<?= htmlspecialchars($usageUrl . '&scan=' . $scanId) ?>" class="fi-back-link">
+        <?= $L['usage_back_to_search'] ?? 'Back to search' ?>
+    </a>
+
+    <!-- File Information -->
+    <div class="fi-u-section">
+        <div class="fi-section-hd">📄 <?= $L['usage_section_info'] ?? 'File Information' ?></div>
+        <div class="fi-section-bd">
+            <dl class="fi-info-grid">
+                <dt><?= $L['usage_info_path'] ?? 'File path' ?></dt>
+                <dd><?= htmlspecialchars($report->path) ?></dd>
+                <dt><?= $L['usage_info_size'] ?? 'File size' ?></dt>
+                <dd><?= System::getReadableSize($report->size) ?></dd>
+                <dt><?= $L['usage_info_modified'] ?? 'Modified' ?></dt>
+                <dd><?= Date::parse(Config::get('datimFormat'), $report->modifiedAt->getTimestamp()) ?></dd>
+            </dl>
+            <?php if (!$report->exists): ?>
+            <p class="fi-missing">⚠ <?= $L['usage_info_missing'] ?? 'This file no longer exists on disk.' ?></p>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Usage Summary -->
+    <div class="fi-u-section">
+        <div class="fi-section-hd">📊 <?= $L['usage_section_summary'] ?? 'Usage Summary' ?></div>
+        <div class="fi-section-bd">
+            <div class="fi-summary">
+                <div class="fi-sum-chip">
+                    <span class="fi-sum-val"><?= number_format($report->usageCount) ?></span>
+                    <span class="fi-sum-lbl"><?= $L['usage_summary_total'] ?? 'Total known usages' ?></span>
+                </div>
+                <div class="fi-sum-chip">
+                    <span class="fi-sum-val"><?= number_format($report->dbCount()) ?></span>
+                    <span class="fi-sum-lbl"><?= $L['usage_summary_db'] ?? 'Database references' ?></span>
+                </div>
+                <div class="fi-sum-chip">
+                    <span class="fi-sum-val"><?= number_format($report->templateCount()) ?></span>
+                    <span class="fi-sum-lbl"><?= $L['usage_summary_templates'] ?? 'Template references' ?></span>
+                </div>
+                <div class="fi-sum-chip">
+                    <span class="fi-sum-val"><?= number_format($report->sourceCount()) ?></span>
+                    <span class="fi-sum-lbl"><?= $L['usage_summary_source'] ?? 'Source code references' ?></span>
+                </div>
+            </div>
+            <?php if ($report->capped): ?>
+            <p class="fi-sum-note"><?= sprintf($L['usage_summary_capped'] ?? 'Up to %s examples are recorded per file; the total may be higher.', number_format($report->usageCount)) ?></p>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Database References -->
+    <div class="fi-u-section">
+        <div class="fi-section-hd">🗄️ <?= $L['usage_section_db'] ?? 'Database References' ?><span class="fi-count"><?= number_format($report->dbCount()) ?></span></div>
+        <div class="fi-section-bd">
+            <?php if ([] === $report->dbReferences): ?>
+            <p class="fi-none"><?= $L['usage_db_none'] ?? 'No database references for this file.' ?></p>
+            <?php else: ?>
+                <?php foreach ($report->dbReferences as $ref): ?>
+                <div class="fi-dbref">
+                    <div class="fi-dbref-kind">
+                        <?= htmlspecialchars($ref->friendlyKind) ?>
+                        <span class="fi-dbref-table"><?= htmlspecialchars($ref->friendlyTable) ?></span>
+                    </div>
+                    <div class="fi-dbref-body">
+                        <?php if ([] !== $ref->hierarchy): ?>
+                        <p class="fi-hier-heading"><?= $L['usage_hierarchy_heading'] ?? 'Where to find it' ?></p>
+                        <ul class="fi-hier">
+                            <?php foreach ($ref->hierarchy as $node): ?>
+                            <li class="<?= $node['isTarget'] ? 'is-target' : '' ?>">
+                                <span class="fi-hier-type"><?= htmlspecialchars($node['typeLabel']) ?>:</span>
+                                <?php if (null !== $node['title']): ?>
+                                <span class="fi-hier-title"><?= htmlspecialchars($node['title']) ?></span>
+                                <?php endif; ?>
+                                <span class="fi-hier-id">#<?= (int) $node['id'] ?></span>
+                                <?php if (null !== $node['editUrl']): ?>
+                                <a href="<?= htmlspecialchars($node['editUrl']) ?>" target="_blank" rel="noopener" class="fi-edit-hint" aria-label="<?= htmlspecialchars($L['usage_edit_link_label'] ?? 'Edit (opens in a new tab)') ?>">↗</a>
+                                <?php endif; ?>
+                            </li>
+                            <?php endforeach; ?>
+                        </ul>
+                        <?php endif; ?>
+
+                        <div class="fi-dbref-meta">
+                            <span><span class="fi-meta-k"><?= $L['usage_db_table'] ?? 'Table' ?>:</span> <span class="fi-meta-v"><?= htmlspecialchars($ref->table) ?></span></span>
+                            <span><span class="fi-meta-k"><?= $L['usage_db_record'] ?? 'Record' ?>:</span> <span class="fi-meta-v">#<?= $ref->recordId ?></span></span>
+                            <?php if (null !== $ref->recordTitle): ?>
+                            <span><span class="fi-meta-k"><?= $L['usage_db_title'] ?? 'Title' ?>:</span> <span class="fi-meta-v"><?= htmlspecialchars($ref->recordTitle) ?></span></span>
+                            <?php endif; ?>
+                            <?php if (null !== $ref->editUrl): ?>
+                            <a href="<?= htmlspecialchars($ref->editUrl) ?>" target="_blank" rel="noopener" class="fi-edit-btn"
+                               title="<?= htmlspecialchars($L['usage_db_edit_hint'] ?? 'Opens in a new tab') ?>">
+                                <?= $L['usage_db_edit'] ?? '✎ Edit' ?>
+                            </a>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                </div>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Template References -->
+    <div class="fi-u-section">
+        <div class="fi-section-hd">🧩 <?= $L['usage_section_templates'] ?? 'Template References' ?><span class="fi-count"><?= number_format($report->templateCount()) ?></span></div>
+        <div class="fi-section-bd">
+            <?php if ([] === $report->templateReferences): ?>
+            <p class="fi-none"><?= $L['usage_tpl_none'] ?? 'No template references for this file.' ?></p>
+            <?php else: ?>
+                <?php foreach ($report->templateReferences as $tpl): ?>
+                <div class="fi-fileref">
+                    <span class="fi-fileref-path"><?= htmlspecialchars($tpl->relativePath) ?></span>
+                    <?php if (null !== $tpl->line): ?>
+                    <span class="fi-fileref-line"><?= sprintf($L['usage_tpl_line'] ?? 'line %s', $tpl->line) ?></span>
+                    <?php endif; ?>
+                    <?php if ('' !== $tpl->matchedValue): ?>
+                    <span class="fi-fileref-snippet" title="<?= htmlspecialchars($tpl->matchedValue, ENT_QUOTES) ?>"><?= htmlspecialchars(mb_strimwidth($tpl->matchedValue, 0, 60, '…')) ?></span>
+                    <?php endif; ?>
+                    <button type="button" class="fi-copy-btn" data-copy="<?= htmlspecialchars($tpl->relativePath, ENT_QUOTES) ?>"
+                            data-label="<?= htmlspecialchars($L['usage_copy_path'] ?? '⧉ Copy path', ENT_QUOTES) ?>"
+                            data-done="<?= htmlspecialchars($L['usage_copied'] ?? 'Copied!', ENT_QUOTES) ?>">
+                        <?= $L['usage_copy_path'] ?? '⧉ Copy path' ?>
+                    </button>
+                </div>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <!-- Source Code References -->
+    <div class="fi-u-section">
+        <div class="fi-section-hd">💻 <?= $L['usage_section_source'] ?? 'Source Code References' ?><span class="fi-count"><?= number_format($report->sourceCount()) ?></span></div>
+        <div class="fi-section-bd">
+            <?php if ([] === $report->sourceGroups): ?>
+            <p class="fi-none"><?= $L['usage_src_none'] ?? 'No source code references for this file.' ?></p>
+            <?php else: ?>
+                <?php foreach ($report->sourceGroups as $groupLabel => $refs): ?>
+                <div class="fi-src-group">
+                    <p class="fi-src-group-hd"><?= htmlspecialchars($groupLabel) ?> (<?= count($refs) ?>)</p>
+                    <?php foreach ($refs as $src): ?>
+                    <div class="fi-fileref">
+                        <span class="fi-fileref-path"><?= htmlspecialchars($src->relativePath) ?></span>
+                        <?php if (null !== $src->line): ?>
+                        <span class="fi-fileref-line"><?= sprintf($L['usage_tpl_line'] ?? 'line %s', $src->line) ?></span>
+                        <?php endif; ?>
+                        <?php if ('' !== $src->matchedValue): ?>
+                        <span class="fi-fileref-snippet" title="<?= htmlspecialchars($src->matchedValue, ENT_QUOTES) ?>"><?= htmlspecialchars(mb_strimwidth($src->matchedValue, 0, 60, '…')) ?></span>
+                        <?php endif; ?>
+                        <button type="button" class="fi-copy-btn" data-copy="<?= htmlspecialchars($src->relativePath, ENT_QUOTES) ?>"
+                                data-label="<?= htmlspecialchars($L['usage_copy_path'] ?? '⧉ Copy path', ENT_QUOTES) ?>"
+                                data-done="<?= htmlspecialchars($L['usage_copied'] ?? 'Copied!', ENT_QUOTES) ?>">
+                            <?= $L['usage_copy_path'] ?? '⧉ Copy path' ?>
+                        </button>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </div>
+    </div>
+
+<?php else: ?>
+    <!-- ───────────── Search / browse ───────────── -->
+    <p class="fi-u-intro"><?= $L['usage_intro'] ?? 'Pick a file to see exactly where it is used.' ?></p>
+
+    <form method="get" action="<?= htmlspecialchars($moduleUrl) ?>">
+        <input type="hidden" name="do" value="file_inspector">
+        <input type="hidden" name="view" value="usage">
+        <input type="hidden" name="scan" value="<?= $scanId ?>">
+        <div class="fi-search">
+            <div class="fi-search-field">
+                <label for="fi-q"><?= $L['usage_search_label'] ?? 'Search by file name or path' ?></label>
+                <input type="text" id="fi-q" name="q" value="<?= htmlspecialchars($query) ?>"
+                       placeholder="<?= htmlspecialchars($L['usage_search_placeholder'] ?? 'e.g. logo.png') ?>" autofocus>
+            </div>
+            <button type="submit" class="fi-btn fi-btn-primary"><?= $L['usage_search_btn'] ?? '🔎 Search' ?></button>
+        </div>
+    </form>
+    <p class="fi-search-hint"><?= $L['usage_search_hint'] ?? 'Type part of a file name or path, then choose a file below.' ?></p>
+
+    <div class="fi-u-section">
+        <div class="fi-section-hd">
+            <?= '' !== $query ? ($L['usage_results_heading'] ?? 'Matching files') : ($L['usage_browse_heading'] ?? 'Files in the latest scan') ?>
+            <span class="fi-count"><?= number_format(count($results)) ?></span>
+        </div>
+        <div class="fi-u-tablewrap">
+            <table class="fi-u-table">
+                <thead>
+                    <tr>
+                        <th><?= $L['usage_col_file'] ?? 'File' ?></th>
+                        <th class="fi-col-num"><?= $L['usage_col_size'] ?? 'Size' ?></th>
+                        <th class="fi-col-num"><?= $L['usage_col_usage'] ?? 'Usage' ?></th>
+                        <th><span class="fi-sr-only"><?= $L['usage_col_actions'] ?? 'Actions' ?></span></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if ([] === $results): ?>
+                    <tr><td colspan="4" class="fi-u-emptyrow"><?= $L['usage_results_empty'] ?? 'No files match your search.' ?></td></tr>
+                    <?php else: ?>
+                        <?php foreach ($results as $file): ?>
+                        <tr>
+                            <td>
+                                <div class="fi-u-fname"><?= htmlspecialchars($file['name']) ?></div>
+                                <div class="fi-u-fpath"><?= htmlspecialchars($file['path']) ?></div>
+                            </td>
+                            <td class="fi-col-num"><?= System::getReadableSize($file['size']) ?></td>
+                            <td class="fi-col-num">
+                                <span class="fi-badge <?= $file['usageCount'] > 0 ? 'fi-badge--referenced' : 'fi-badge--unreferenced' ?>"><span class="fi-badge-dot"></span><?= htmlspecialchars($usageLabel((int) $file['usageCount'])) ?></span>
+                            </td>
+                            <td class="fi-col-num">
+                                <a href="<?= $fileLink($file['path']) ?>" class="fi-u-viewbtn"><?= $L['usage_btn_view'] ?? 'View usage →' ?></a>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php if ($truncated): ?>
+        <p class="fi-u-truncated"><?= sprintf($L['usage_more_files'] ?? 'Showing the first %s files. Refine your search to narrow the list.', number_format(count($results))) ?></p>
+        <?php endif; ?>
+    </div>
+<?php endif; ?>
+
+</div>
+
+<script>
+(function () {
+    var COPY_PROMPT = <?= json_encode($L['usage_copy_prompt'] ?? 'Copy path:') ?>;
+
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest ? e.target.closest('.fi-copy-btn') : null;
+        if (!btn) { return; }
+        var text = btn.getAttribute('data-copy') || '';
+        var done = btn.getAttribute('data-done') || btn.textContent;
+        var label = btn.getAttribute('data-label') || btn.textContent;
+
+        var reset = function () {
+            btn.textContent = label;
+            btn.classList.remove('is-copied');
+        };
+        var ok = function () {
+            btn.textContent = done;
+            btn.classList.add('is-copied');
+            setTimeout(reset, 1500);
+        };
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(ok, function () {
+                window.prompt(COPY_PROMPT, text);
+            });
+        } else {
+            window.prompt(COPY_PROMPT, text);
+        }
+    });
+})();
+</script>

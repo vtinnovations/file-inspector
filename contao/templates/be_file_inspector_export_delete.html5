@@ -1,0 +1,182 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\System;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+$token       = (string) $this->token;
+$count       = (int) $this->count;
+$bytes       = (int) $this->bytes;
+$mode        = (string) $this->mode;
+$downloadUrl = (string) $this->downloadUrl;
+$moduleUrl   = (string) $this->moduleUrl;
+
+$activeNav   = $this->activeNav   ?? 'module';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl    = $this->minifyUrl    ?? ($moduleUrl . '&view=minify');
+$imagesUrl    = $this->imagesUrl    ?? ($moduleUrl . '&view=images');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'    => [$minifyUrl,    $L['nav_minify']    ?? '🗜 Minify'],
+    'images'    => [$imagesUrl,    $L['nav_images']    ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 720px; margin: 0 auto; }
+h2.sub_headline { max-width: 720px; margin-left: auto; margin-right: auto; }
+
+/* ── Success banner ──────────────────────────────────────────────────────── */
+.fi-ed-banner {
+    background: linear-gradient(135deg, var(--fi-ok-bg), color-mix(in srgb, var(--fi-ok-bg) 60%, var(--fi-surface)));
+    border: 2px solid var(--fi-ok-border);
+    border-radius: var(--fi-radius);
+    padding: 22px 26px;
+    margin-bottom: 22px;
+    display: flex; align-items: flex-start; gap: 16px;
+    animation: uffFadeUp 0.4s ease;
+}
+.fi-ed-icon { font-size: 2.4em; flex-shrink: 0; animation: uffBounce 0.6s ease; }
+.fi-ed-title { font-size: 1.25em; font-weight: 700; color: var(--fi-ok-text); margin-bottom: 5px; }
+.fi-ed-sub { font-size: 0.9em; color: var(--fi-text-muted); line-height: 1.6; }
+
+/* ── Stats ───────────────────────────────────────────────────────────────── */
+.fi-ed-stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+.fi-ed-stat {
+    flex: 1 1 0; min-width: 160px;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); padding: 16px 18px;
+    box-shadow: var(--fi-shadow-sm);
+    animation: uffFadeUp 0.45s ease both;
+}
+.fi-ed-stat:nth-child(1) { animation-delay: 60ms; }
+.fi-ed-stat:nth-child(2) { animation-delay: 140ms; }
+.fi-ed-stat-value { font-size: 1.7em; font-weight: 700; margin-bottom: 3px; color: var(--fi-text); }
+.fi-ed-stat-label { font-size: 0.74em; color: var(--fi-text-muted); text-transform: uppercase; letter-spacing: 0.07em; font-weight: 600; }
+
+/* ── Download notice ─────────────────────────────────────────────────────── */
+.fi-ed-download {
+    background: var(--fi-surface-2); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); padding: 14px 18px; margin-bottom: 22px;
+    font-size: 0.88em; color: var(--fi-text-muted); line-height: 1.6;
+}
+.fi-ed-download a { color: var(--fi-accent); font-weight: 600; text-decoration: none; }
+.fi-ed-download a:hover { text-decoration: underline; }
+
+/* ── Action bar ──────────────────────────────────────────────────────────── */
+.fi-ed-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+
+@media (max-width: 600px) {
+    .fi-ed-stats { flex-direction: column; }
+    .fi-ed-actions { flex-direction: column-reverse; }
+    .fi-ed-actions .fi-btn { width: 100%; justify-content: center; }
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['ed_page_title'] ?></h2>
+
+<div class="fi-wrap">
+
+    <div class="fi-ed-banner">
+        <div class="fi-ed-icon">✅</div>
+        <div>
+            <div class="fi-ed-title"><?= $L['ed_success_title'] ?></div>
+            <div class="fi-ed-sub"><?= $L['ed_success_msg'] ?></div>
+        </div>
+    </div>
+
+    <div class="fi-ed-stats">
+        <div class="fi-ed-stat">
+            <div class="fi-ed-stat-value"><?= number_format($count) ?></div>
+            <div class="fi-ed-stat-label"><?= $L['ed_stat_files'] ?></div>
+        </div>
+        <div class="fi-ed-stat">
+            <div class="fi-ed-stat-value"><?= System::getReadableSize($bytes) ?></div>
+            <div class="fi-ed-stat-label"><?= $L['ed_stat_size'] ?></div>
+        </div>
+    </div>
+
+    <div class="fi-ed-download">
+        <?= $L['ed_download_auto'] ?>
+        <a href="<?= htmlspecialchars($downloadUrl) ?>" id="fi-ed-manual"><?= $L['ed_download_link'] ?></a>.
+    </div>
+
+    <div class="fi-alert fi-alert--error">
+        <span class="fi-alert-icon" aria-hidden="true">⚠</span>
+        <div><?= sprintf($L['ed_warning_note'], $count, $count !== 1 ? $L['files'] : $L['file']) ?></div>
+    </div>
+
+    <form method="post" action="<?= htmlspecialchars($moduleUrl) ?>" class="fi-ed-actions" id="fi-ed-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($this->csrfToken) ?>">
+        <input type="hidden" name="fi_token" value="<?= htmlspecialchars($token) ?>">
+        <input type="hidden" name="fi_mode" value="<?= htmlspecialchars($mode) ?>">
+
+        <button type="submit" name="fi_action" value="fi_export_cancel" class="fi-btn fi-btn-ghost">
+            <?= $L['btn_cancel'] ?>
+        </button>
+        <button type="submit" name="fi_action" value="fi_export_delete_confirm"
+                class="fi-btn fi-btn-delete" id="fi-ed-delete">
+            <?= $L['btn_delete_files_now'] ?>
+        </button>
+    </form>
+
+</div>
+
+<!-- Triggers the export download in a separate request without leaving this page. -->
+<iframe src="<?= htmlspecialchars($downloadUrl) ?>" style="display:none" title="<?= htmlspecialchars($L['ed_iframe_title'] ?? 'export download') ?>"></iframe>
+
+<script>
+(function () {
+    'use strict';
+
+    var form        = document.getElementById('fi-ed-form');
+    var delBtn      = document.getElementById('fi-ed-delete');
+    var count       = <?= json_encode($count) ?>;
+    var confirmTpl  = <?= json_encode($L['js_confirm_ed'] ?? '') ?>;
+    var fileSingular = <?= json_encode($L['file'] ?? '') ?>;
+    var filePlural   = <?= json_encode($L['files'] ?? '') ?>;
+
+    if (form && delBtn) {
+        form.addEventListener('submit', function (e) {
+            var sub = e.submitter || document.activeElement;
+            if (sub && sub.value === 'fi_export_delete_confirm') {
+                var msg = confirmTpl.replace('%d', count).replace('%s', count !== 1 ? filePlural : fileSingular);
+                if (!confirm(msg)) {
+                    e.preventDefault();
+                }
+            }
+        });
+    }
+}());
+</script>

@@ -1,0 +1,322 @@
+# The verification material this release is pinned to is assembled in
+# FileInspectorExtension and exposed as the fi.release_anchors parameter. It is public key
+# material only; a private signing key must never appear anywhere in this package.
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+
+    # ── Collector tagging ────────────────────────────────────────────────────
+    #
+    # NormalCollectorInterface → runs in both Normal and Deep scan modes.
+    # DeepScanCollectorInterface → runs in Deep scan mode only.
+    #
+    # Implementing the correct interface is all that is needed to register
+    # a new collector; no explicit tag entries are required here.
+    _instanceof:
+        Vtinnovations\FileInspector\Collector\NormalCollectorInterface:
+            tags: ['fi.collector.normal']
+        Vtinnovations\FileInspector\Collector\DeepScanCollectorInterface:
+            tags: ['fi.collector.deep_only']
+
+    # ── Auto-register everything under src/ ──────────────────────────────────
+    Vtinnovations\FileInspector\:
+        resource: '../src/'
+        exclude:
+            - '../src/ContaoManager/'
+            - '../src/DependencyInjection/'
+            - '../src/Dto/'
+            - '../src/Enum/'
+            - '../src/BackendModule/'
+            - '../src/Job/ScanJob.php'
+            - '../src/FileInspector.php'
+            # Thrown, not injected.
+            - '../src/Service/EntitlementDeniedException.php'
+
+    # ── Scanner: upload-directory walker ─────────────────────────────────────
+    Vtinnovations\FileInspector\Scanner\FileSystemScanner:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $ignoreRules is autowired from the definition below
+
+    # ── Settings store ────────────────────────────────────────────────────────
+    # Persists ignore-rule configuration to var/fi_settings.json.
+    # Defaults (archive, backup, import, old, legacy; php, phar, phtml) apply
+    # when no settings file exists; managed via the backend settings page.
+    Vtinnovations\FileInspector\Service\SettingsStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Ignore rules ─────────────────────────────────────────────────────────
+    # Reads active folders/extensions from SettingsStore at request time.
+    # Configure via System > File Inspector > Ignore Rules instead of here.
+    Vtinnovations\FileInspector\Service\IgnoreRules:
+        public: true
+        arguments:
+            $uploadPath: '%contao.upload_path%'
+            # $settingsStore is autowired
+
+    # ── Content scanner (regex engine, upload-path-aware) ────────────────────
+    Vtinnovations\FileInspector\Scanner\ContentScanner:
+        arguments:
+            $uploadPath: '%contao.upload_path%'
+
+    # ── Deep Scan: source-file iteration and reference index ─────────────────
+    # $maxSourceFileSizeBytes — source files larger than this (bytes) are skipped
+    # and counted in skipped_source_files / skipped_source_bytes on the ScanReport.
+    # Default: 5 MiB (5242880 bytes). Override in your app's services.yaml.
+    Vtinnovations\FileInspector\DeepScan\SourceFileIterator:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $maxSourceFileSizeBytes: 5242880
+
+    Vtinnovations\FileInspector\DeepScan\ReferenceIndex:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            # $iterator and $contentScanner are autowired
+
+    # ── CSS dependency engine ─────────────────────────────────────────────────
+    Vtinnovations\FileInspector\DeepScan\CssDependencyExtractor:
+        arguments:
+            $uploadPath: '%contao.upload_path%'
+
+    Vtinnovations\FileInspector\DeepScan\DependencyGraph:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $extractor is autowired
+
+    # ── Uncertainty analysis ──────────────────────────────────────────────────
+    Vtinnovations\FileInspector\Scanner\UncertaintyPatternScanner:
+        arguments:
+            $uploadPath: '%contao.upload_path%'
+
+    Vtinnovations\FileInspector\Service\UncertaintyAnalyser:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $sourceIterator and $patternScanner are autowired
+
+    # ── Scan runners ──────────────────────────────────────────────────────────
+    Vtinnovations\FileInspector\Runner\NormalScanRunner:
+        arguments:
+            $collectors: !tagged_iterator fi.collector.normal
+            # $fileSystemScanner and $fileRegistry are autowired
+
+    Vtinnovations\FileInspector\Runner\DeepScanRunner:
+        arguments:
+            $normalCollectors: !tagged_iterator fi.collector.normal
+            $deepCollectors: !tagged_iterator fi.collector.deep_only
+            # $fileSystemScanner, $fileRegistry, $cssResolver, $uncertaintyAnalyser,
+            # and $sourceFileIterator are autowired
+
+    # ── Orchestrator (thin dispatcher) ────────────────────────────────────────
+    # Public so the non-autowired BackendModule callback can fetch it from the
+    # container. $normalRunner and $deepRunner are autowired.
+    Vtinnovations\FileInspector\Service\UnusedFileScanner:
+        public: true
+
+    # ── Deletion audit log ────────────────────────────────────────────────────
+    Vtinnovations\FileInspector\Service\DeletionLogger:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Cleanup orchestrator ──────────────────────────────────────────────────
+    Vtinnovations\FileInspector\Service\CleanupService:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $connection, $framework, $logger, $dbafs, $bin are autowired
+
+    # ── Minify audit log ──────────────────────────────────────────────────────
+    Vtinnovations\FileInspector\Service\MinifyLogger:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Minify backup store ───────────────────────────────────────────────────
+    # Before a file is overwritten with its minified content, MinifyService copies its original
+    # bytes here. Public so the non-autowired BackendModule can call purgeOldBatches() after
+    # each minify batch.
+    Vtinnovations\FileInspector\Service\MinifyBackupStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Minify "already minified" registry ────────────────────────────────────
+    # Remembers which files have been minified (or confirmed already minimal) so the Minify list
+    # can show an accurate badge afterwards — filename alone can't tell, since minifying never
+    # renames the file. Persists to var/fi_minified.json.
+    Vtinnovations\FileInspector\Service\MinifiedFileRegistry:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Minify orchestrator ───────────────────────────────────────────────────
+    # Lists every .css/.js file under the upload directory and minifies a selection of them in
+    # place. Public so the non-autowired BackendModule callback can fetch it from the container.
+    Vtinnovations\FileInspector\Service\MinifyService:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $framework, $policy, $scanner, $backups, $logger, $registry are autowired
+
+    # ── Image Optimization audit log ──────────────────────────────────────────
+    Vtinnovations\FileInspector\Service\ImageOptimizationLogger:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Image Optimization orchestrator ───────────────────────────────────────
+    # Lists every convertible image file under the upload directory and converts a selection of
+    # them to a new file (webp/avif/ico) at the same location — the original is never touched.
+    # Public so the non-autowired BackendModule callback can fetch it from the container; exposes
+    # ImageCapabilities via its own capabilities() getter rather than making that a second public
+    # service.
+    Vtinnovations\FileInspector\Service\ImageOptimizationService:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $framework, $policy, $scanner, $capabilities, $logger are autowired
+
+    # ── Recycle bin ───────────────────────────────────────────────────────────
+    # Deleted files are moved into var/fi_bin/ instead of being unlinked, with a
+    # tl_fi_bin row recording the full DBAFS snapshot needed for a faithful
+    # restore. Public so the non-autowired BackendModule can fetch it. Restore is
+    # intentionally not entitlement-gated (see BinStore).
+    Vtinnovations\FileInspector\Service\BinStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $uploadPath: '%contao.upload_path%'
+            # $connection and $dbafs are autowired
+
+    # ── Export store (Export & Delete workflow) ───────────────────────────────
+    # Persists pending Export & Delete sessions to var/fi_exports/ so the ZIP
+    # download and the file deletion happen in separate HTTP requests.
+    Vtinnovations\FileInspector\Service\ExportStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Scan history repository ───────────────────────────────────────────────
+    Vtinnovations\FileInspector\Repository\ScanRepository:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            # $connection is autowired
+
+    # ── History retention policy store ────────────────────────────────────────
+    # Persists the operator-configurable auto-delete policy (enabled + max age in
+    # days) to var/fi_retention.json. Managed from the History page.
+    Vtinnovations\FileInspector\Service\RetentionStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Scan retention manager ────────────────────────────────────────────────
+    # Controls automatic cleanup of old scan records and their JSON result files.
+    # The age policy is read from RetentionStore (operator-configurable); the
+    # count cap below is a hard safety limit. Override $maxScanCount to adjust.
+    Vtinnovations\FileInspector\Service\ScanRetentionManager:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            $maxScanCount: 50   # keep last N scans (0 = unlimited)
+            # $connection and $retentionStore are autowired
+
+    # ── Async scan job store ──────────────────────────────────────────────────
+    # Persists in-progress scan jobs to var/fi_scan_jobs/ between AJAX ticks.
+    # Each job is a JSON file; a single running.lock file prevents concurrent scans.
+    Vtinnovations\FileInspector\Job\ScanJobStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Async scan job runner ─────────────────────────────────────────────────
+    # Processes one batch per call to tick(). Injected with all collector sets,
+    # the filesystem scanner, CSS resolver, and the source-file iterator so it
+    # can drive both Normal and Deep scan phases incrementally.
+    Vtinnovations\FileInspector\Job\ScanJobRunner:
+        public: true
+        arguments:
+            $normalCollectors: !tagged_iterator fi.collector.normal
+            $deepCollectors:   !tagged_iterator fi.collector.deep_only
+            $projectDir:       '%kernel.project_dir%'
+            $uploadPath:       '%contao.upload_path%'
+            # $fileSystemScanner, $fileRegistry, $cssResolver, $sourceFileIterator,
+            # $patternScanner, $scanRepository, and $retentionManager are autowired
+
+    # ── File Usage Explorer ───────────────────────────────────────────────────
+    # Reuses stored scan results / evidence to report where a file is used and
+    # to generate Contao backend edit links for the referencing records.
+    # Performs no scanning of its own.
+    Vtinnovations\FileInspector\Service\FileUsageExplorer:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            # $scanRepository, $connection and $router are autowired
+
+    # ── Pinned verification material ──────────────────────────────────────────
+    # Assembled at container build time by the bundle extension, which fails the
+    # build if it does not reassemble to its approved fingerprint. Public keys only.
+    Vtinnovations\FileInspector\Service\ReleaseAnchors:
+        arguments:
+            $anchors: '%fi.release_anchors%'
+
+    # ── Edition record + seal (verbatim bytes, one atomic transaction) ────────
+    Vtinnovations\FileInspector\Repository\EditionRecordStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Non-authoritative bookkeeping (last verified, last paid package) ──────
+    Vtinnovations\FileInspector\Repository\EditionNotes:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Replay / idempotency journal for vendor-initiated deliveries ─────────
+    Vtinnovations\FileInspector\Repository\ExchangeJournal:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Offline evaluation of the stored record ──────────────────────────────
+    Vtinnovations\FileInspector\Service\EditionResolver:
+        public: true
+
+    # ── Activate / refresh / remove / apply-delivery orchestration ───────────
+    Vtinnovations\FileInspector\Service\EditionRegistrar:
+        public: true
+
+    # ── Capability gates, asked at every protected boundary ──────────────────
+    Vtinnovations\FileInspector\Service\EntitlementPolicy:
+        public: true
+
+    # ── Server-to-server signals (both deferred to kernel.terminate) ─────────
+    Vtinnovations\FileInspector\Service\UsageSignal:
+        public: true
+
+    Vtinnovations\FileInspector\Service\SessionEntryNotice:
+        public: true
+
+    # ── Contao → Settings section: rendering and its three actions ───────────
+    Vtinnovations\FileInspector\EventListener\SettingsPanelListener:
+        arguments:
+            $csrfTokenManager: '@contao.csrf.token_manager'
+            $csrfTokenName: '%contao.csrf_token_name%'
+
+    # ── State relocation from the pre-transactional layout ───────────────────
+    Vtinnovations\FileInspector\Migration\RelocateEditionStateMigration:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Vendor-initiated delivery endpoint ───────────────────────────────────
+    # Authenticated by request signature, never by session, so it must be
+    # reachable anonymously — see RecordDeliveryController.
+    Vtinnovations\FileInspector\Controller\RecordDeliveryController:
+        public: true
+        tags: ['controller.service_arguments']

@@ -1,0 +1,158 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\BinEntry;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var list<BinEntry> $conflicts */
+$conflicts = $this->conflicts ?? [];
+/** @var list<int> $ids */
+$ids       = $this->ids ?? [];
+$moduleUrl = $this->moduleUrl ?? '';
+$binUrl    = $this->binUrl ?? ($moduleUrl . '&view=bin');
+$csrfToken = $this->csrfToken ?? '';
+
+$activeNav   = $this->activeNav   ?? 'bin';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl    = $this->minifyUrl    ?? ($moduleUrl . '&view=minify');
+$imagesUrl    = $this->imagesUrl    ?? ($moduleUrl . '&view=images');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'    => [$minifyUrl,    $L['nav_minify']    ?? '🗜 Minify'],
+    'images'    => [$imagesUrl,    $L['nav_images']    ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$binUrl,      $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+
+$conflictIds = array_map(static fn (BinEntry $e): int => $e->id, $conflicts);
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+@keyframes uffFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 760px; margin: 0 auto; }
+h2.sub_headline { max-width: 760px; margin-left: auto; margin-right: auto; }
+
+.fi-cf-setall { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0; font-size: 0.86em; }
+.fi-cf-setall-lbl { color: var(--fi-text-muted); font-weight: 600; }
+
+.fi-btn2 {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; cursor: pointer;
+    border-radius: var(--fi-radius-sm); font-size: 0.85em; font-weight: 600;
+    border: 1px solid var(--fi-border); background: var(--fi-surface-2); color: var(--fi-text);
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+    text-decoration: none;
+}
+.fi-btn2:hover { background: var(--fi-surface); border-color: var(--fi-accent); }
+.fi-btn2--restore { color: #fff; background: var(--fi-accent); border-color: var(--fi-accent); }
+.fi-btn2--restore:hover { background: var(--fi-accent-h); }
+
+.fi-cf-list { display: flex; flex-direction: column; gap: 8px; }
+.fi-cf-card {
+    padding: 12px 14px; background: var(--fi-surface);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm); opacity: 0; animation: uffFadeUp 0.3s ease forwards;
+}
+.fi-cf-name { font-weight: 600; font-size: 0.92em; word-break: break-all; }
+.fi-cf-path { font-size: 0.78em; color: var(--fi-text-faint); word-break: break-all; margin-bottom: 8px; }
+.fi-cf-choices { display: flex; gap: 18px; flex-wrap: wrap; font-size: 0.85em; }
+.fi-cf-choice { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+
+.fi-cf-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 20px; }
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['cf_page_title'] ?? 'Resolve restore conflicts' ?></h2>
+
+<div class="fi-wrap">
+
+    <div class="fi-alert fi-alert--error" style="margin-bottom:16px;">
+        <span class="fi-alert-icon" aria-hidden="true">⚠</span>
+        <div><?= sprintf(
+            $L['cf_intro'] ?? '%d of the selected files already exist at their original location. Choose whether to replace what is there now or skip the restore. Non-conflicting files will be restored either way.',
+            count($conflicts),
+        ) ?></div>
+    </div>
+
+    <form method="post" action="<?= htmlspecialchars($binUrl) ?>" id="fi-cf-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+        <input type="hidden" name="fi_action" value="fi_bin_resolve">
+        <?php foreach ($ids as $id): ?>
+        <input type="hidden" name="fi_bin_ids[]" value="<?= (int) $id ?>">
+        <?php endforeach; ?>
+
+        <div class="fi-cf-setall">
+            <span class="fi-cf-setall-lbl"><?= $L['cf_apply_all'] ?? 'Apply to all:' ?></span>
+            <button type="button" class="fi-btn2" data-setall="replace"><?= $L['cf_replace_all'] ?? 'Replace all' ?></button>
+            <button type="button" class="fi-btn2" data-setall="skip"><?= $L['cf_skip_all'] ?? 'Skip all' ?></button>
+        </div>
+
+        <div class="fi-cf-list">
+            <?php foreach ($conflicts as $entry): ?>
+            <div class="fi-cf-card">
+                <div class="fi-cf-name"><?= htmlspecialchars($entry->name) ?></div>
+                <div class="fi-cf-path"><?= htmlspecialchars($entry->path) ?></div>
+                <div class="fi-cf-choices">
+                    <label class="fi-cf-choice">
+                        <input type="radio" name="fi_decision[<?= (int) $entry->id ?>]" value="replace">
+                        <?= $L['cf_replace'] ?? '♻ Replace existing' ?>
+                    </label>
+                    <label class="fi-cf-choice">
+                        <input type="radio" name="fi_decision[<?= (int) $entry->id ?>]" value="skip" checked>
+                        <?= $L['cf_skip'] ?? '⏭ Skip' ?>
+                    </label>
+                </div>
+            </div>
+            <?php endforeach; ?>
+        </div>
+
+        <div class="fi-cf-actions">
+            <a href="<?= htmlspecialchars($binUrl) ?>" class="fi-btn2"><?= $L['btn_cancel'] ?? 'Cancel' ?></a>
+            <button type="submit" class="fi-btn2 fi-btn2--restore"><?= $L['cf_btn_restore'] ?? '↩ Restore' ?></button>
+        </div>
+    </form>
+
+    <script>
+    (function () {
+        var form = document.getElementById('fi-cf-form');
+        if (!form) { return; }
+        form.querySelectorAll('[data-setall]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var val = btn.getAttribute('data-setall');
+                form.querySelectorAll('input[type="radio"][value="' + val + '"]').forEach(function (r) {
+                    r.checked = true;
+                });
+            });
+        });
+    })();
+    </script>
+
+</div>

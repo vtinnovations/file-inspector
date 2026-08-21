@@ -1,0 +1,327 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\MinifiableFile;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var list<MinifiableFile> $files */
+$files     = $this->files ?? [];
+$moduleUrl = $this->moduleUrl ?? '';
+
+// Every distinct folder that contains at least one listed file, for the folder filter dropdown.
+$folders = [];
+foreach ($files as $file) {
+    $folders[\dirname($file->relativePath)] = true;
+}
+$folders = array_keys($folders);
+sort($folders);
+
+$minifyUrl = $this->minifyUrl ?? ($moduleUrl . '&view=minify');
+$imagesUrl = $this->imagesUrl ?? ($moduleUrl . '&view=images');
+$csrfToken = $this->csrfToken ?? '';
+
+$activeNav   = $this->activeNav   ?? 'minify';
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'   => [$minifyUrl,   $L['nav_minify']   ?? '🗜 Minify'],
+    'images'   => [$imagesUrl,   $L['nav_images']   ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+@keyframes uffFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+@keyframes uffFadeIn { from { opacity:0; } to { opacity:1; } }
+
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 1080px; margin: 0 auto; }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+
+.fi-minify-intro {
+    font-size: 0.9em; color: var(--fi-text-muted); line-height: 1.6; margin: 0 0 18px; max-width: 760px;
+    animation: uffFadeIn 0.35s ease;
+}
+
+.fi-empty { display: flex; flex-direction: column; align-items: center; padding: 60px 24px; text-align: center; animation: uffFadeUp 0.5s ease; }
+.fi-empty-icon { font-size: 3.5em; margin-bottom: 14px; }
+.fi-empty-title { font-size: 1.1em; font-weight: 600; margin-bottom: 6px; }
+.fi-empty-sub { font-size: 0.9em; color: var(--fi-text-muted); max-width: 380px; line-height: 1.6; }
+
+.fi-minify-toolbar {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 10px 14px; margin-bottom: 14px; position: sticky; top: 0; z-index: 2;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm); font-size: 0.86em;
+}
+.fi-minify-filterrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fi-minify-search {
+    flex: 1 1 220px; min-width: 160px; padding: 6px 10px; font-size: 0.95em;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); color: var(--fi-text); box-sizing: border-box;
+}
+.fi-minify-search:focus { outline: none; border-color: var(--fi-accent); }
+.fi-minify-folder {
+    padding: 6px 10px; font-size: 0.95em; max-width: 260px;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); color: var(--fi-text);
+}
+.fi-minify-actionrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fi-minify-selall { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.fi-minify-selinfo { color: var(--fi-text-muted); }
+.fi-minify-selinfo.has-selection { color: var(--fi-text); font-weight: 600; }
+.fi-minify-toolbar-spacer { margin-left: auto; }
+.fi-minify-nomatch { padding: 30px; text-align: center; color: var(--fi-text-muted); }
+
+.fi-btn2 {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; cursor: pointer;
+    border-radius: var(--fi-radius-sm); font-size: 0.85em; font-weight: 600;
+    border: 1px solid var(--fi-accent); background: var(--fi-accent); color: #fff;
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+    text-decoration: none;
+}
+.fi-btn2:hover:not(:disabled) { background: var(--fi-accent-h); }
+.fi-btn2:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.fi-minify-list { display: flex; flex-direction: column; gap: 8px; }
+.fi-minify-card {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
+    padding: 12px 14px; background: var(--fi-surface);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm); transition: box-shadow var(--fi-transition), border-color var(--fi-transition);
+}
+.fi-minify-card:hover { box-shadow: var(--fi-shadow); border-color: rgba(59,130,246,0.3); }
+.fi-minify-check { flex-shrink: 0; }
+.fi-minify-main { flex: 1 1 260px; min-width: 0; }
+.fi-minify-path { font-weight: 600; font-size: 0.92em; word-break: break-all; font-family: ui-monospace, monospace; }
+.fi-minify-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 0.78em; color: var(--fi-text-muted); margin-top: 3px; }
+.fi-minify-ext {
+    display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 100px;
+    font-size: 0.72em; font-weight: 700; text-transform: uppercase;
+    background: var(--fi-surface-2); color: var(--fi-text-muted); border: 1px solid var(--fi-border);
+}
+.fi-minify-badge {
+    display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 100px;
+    font-size: 0.72em; font-weight: 600;
+    background: var(--fi-ok-bg); color: var(--fi-ok-text); border: 1px solid var(--fi-ok-border);
+}
+
+@media (max-width: 640px) {
+    .fi-minify-toolbar-spacer { display: none; }
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['minify_page_title'] ?? 'Minify CSS & JS Files' ?></h2>
+
+<div class="fi-wrap">
+
+    <p class="fi-minify-intro">
+        <?= $L['minify_intro'] ?? 'Every .css and .js file in your upload directory, regardless of whether it is currently referenced. Selected files are minified in place — the original content is replaced, no new file is created. The original is backed up internally first, so a bad result can be recovered manually.' ?>
+    </p>
+
+    <?php if ([] === $files): ?>
+    <div class="fi-empty">
+        <div class="fi-empty-icon">🗜</div>
+        <div class="fi-empty-title"><?= $L['minify_empty_title'] ?? 'No CSS or JS files found' ?></div>
+        <p class="fi-empty-sub"><?= $L['minify_empty_sub'] ?? 'Nothing to minify yet — upload some .css or .js files first.' ?></p>
+    </div>
+    <?php else: ?>
+
+    <form method="post" action="<?= htmlspecialchars($minifyUrl) ?>" id="fi-minify-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+
+        <div class="fi-minify-toolbar">
+            <div class="fi-minify-filterrow">
+                <input type="text" id="fi-minify-search" class="fi-minify-search"
+                       placeholder="<?= htmlspecialchars($L['minify_search_placeholder'] ?? 'Search by file name or path…') ?>">
+                <select id="fi-minify-folder" class="fi-minify-folder">
+                    <option value=""><?= htmlspecialchars($L['minify_folder_all'] ?? 'All folders') ?></option>
+                    <?php foreach ($folders as $folder): ?>
+                    <option value="<?= htmlspecialchars($folder) ?>"><?= htmlspecialchars($folder) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="fi-minify-actionrow">
+                <label class="fi-minify-selall">
+                    <input type="checkbox" id="fi-minify-selall"> <?= $L['minify_select_all'] ?? 'Select all' ?>
+                </label>
+                <span id="fi-minify-selinfo" class="fi-minify-selinfo"><?= $L['minify_nothing_selected'] ?? 'Nothing selected' ?></span>
+                <span class="fi-minify-toolbar-spacer"></span>
+                <button type="submit" name="fi_action" value="fi_minify" class="fi-btn2" id="fi-minify-submit" disabled>
+                    <?= $L['minify_btn_submit'] ?? '🗜 Minify selected files' ?>
+                </button>
+            </div>
+        </div>
+
+        <p id="fi-minify-nomatch" class="fi-minify-nomatch" hidden><?= $L['minify_no_matches'] ?? 'No files match your search/filter.' ?></p>
+
+        <div class="fi-minify-list">
+            <?php foreach ($files as $file): ?>
+            <?php
+            // Reuse the Evidence Viewer's existing type labels rather than showing the raw
+            // extension string, so this badge is translated the same way "css"/"js" already are
+            // in the usage/evidence UI (see ev_type_css / ev_type_js).
+            $extLabel = 'css' === $file->extension
+                ? ($L['ev_type_css'] ?? 'CSS')
+                : ($L['ev_type_js'] ?? 'JavaScript');
+            ?>
+            <div class="fi-minify-card">
+                <input class="fi-minify-check" type="checkbox" name="fi_minify_sel[]" value="<?= htmlspecialchars($file->relativePath) ?>"
+                       data-size="<?= (int) $file->size ?>"
+                       aria-label="<?= htmlspecialchars(sprintf($L['minify_select_file'] ?? 'Select %s', $file->relativePath)) ?>">
+
+                <div class="fi-minify-main">
+                    <div class="fi-minify-path"><?= htmlspecialchars($file->relativePath) ?></div>
+                    <div class="fi-minify-meta">
+                        <span class="fi-minify-ext"><?= htmlspecialchars($extLabel) ?></span>
+                        <span>💾 <?= System::getReadableSize($file->size) ?></span>
+                        <span>🕐 <?= Date::parse(Config::get('datimFormat'), $file->modifiedAt->getTimestamp()) ?></span>
+                        <?php if ($file->looksMinified): ?>
+                        <span class="fi-minify-badge"><?= $L['minify_badge_already'] ?? '✓ already minified' ?></span>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+            <?php endforeach; ?>
+        </div>
+    </form>
+
+    <script>
+    (function () {
+        var form = document.getElementById('fi-minify-form');
+        if (!form) { return; }
+
+        var boxes      = Array.prototype.slice.call(form.querySelectorAll('input[name="fi_minify_sel[]"]'));
+        var selAll     = document.getElementById('fi-minify-selall');
+        var selInfo    = document.getElementById('fi-minify-selinfo');
+        var submitBtn  = document.getElementById('fi-minify-submit');
+        var searchInput = document.getElementById('fi-minify-search');
+        var folderSelect = document.getElementById('fi-minify-folder');
+        var noMatch    = document.getElementById('fi-minify-nomatch');
+        var list       = document.querySelector('.fi-minify-list');
+
+        function fmtBytes(b) {
+            if (b < 1024)       return b + ' B';
+            if (b < 1048576)    return (b / 1024).toFixed(1) + ' KB';
+            if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+            return (b / 1073741824).toFixed(2) + ' GB';
+        }
+
+        /* Everything up to (not including) the final "/" — matches how the folder dropdown is
+           built server-side from dirname($file->relativePath). */
+        function folderOf(path) {
+            var idx = path.lastIndexOf('/');
+            return idx === -1 ? '' : path.substring(0, idx);
+        }
+
+        function isVisible(box) {
+            var card = box.closest('.fi-minify-card');
+            return !!card && card.style.display !== 'none';
+        }
+
+        /* Folder filtering is recursive: picking "files/products" also matches
+           "files/products/2024" and anything nested further. */
+        function matchesFolder(path, folder) {
+            if ('' === folder) { return true; }
+            var dir = folderOf(path);
+            return dir === folder || 0 === dir.indexOf(folder + '/');
+        }
+
+        function applyFilters() {
+            var term       = (searchInput && searchInput.value || '').trim().toLowerCase();
+            var folder     = folderSelect ? folderSelect.value : '';
+            var anyVisible = false;
+
+            boxes.forEach(function (box) {
+                var path    = box.value;
+                var matches = (term === '' || path.toLowerCase().indexOf(term) !== -1) && matchesFolder(path, folder);
+                var card    = box.closest('.fi-minify-card');
+
+                if (card) { card.style.display = matches ? '' : 'none'; }
+                if (matches) { anyVisible = true; }
+            });
+
+            if (noMatch) { noMatch.hidden = anyVisible; }
+            if (list) { list.style.display = anyVisible ? '' : 'none'; }
+
+            updateState();
+        }
+
+        function updateState() {
+            var n = 0, bytes = 0;
+            boxes.forEach(function (b) {
+                if (b.checked) { n++; bytes += parseInt(b.dataset.size || '0', 10); }
+            });
+
+            if (selInfo) {
+                selInfo.textContent = n === 0
+                    ? (<?= json_encode($L['minify_nothing_selected'] ?? 'Nothing selected') ?>)
+                    : n + ' ' + (n !== 1 ? (<?= json_encode($L['minify_files_plural'] ?? 'files selected') ?>) : (<?= json_encode($L['minify_file_singular'] ?? 'file selected') ?>)) + ' — ' + fmtBytes(bytes);
+                selInfo.classList.toggle('has-selection', n > 0);
+            }
+
+            if (submitBtn) { submitBtn.disabled = n === 0; }
+
+            if (selAll) {
+                var visible        = boxes.filter(isVisible);
+                var visibleChecked = visible.filter(function (b) { return b.checked; }).length;
+
+                if (0 === visible.length || 0 === visibleChecked) { selAll.checked = false; selAll.indeterminate = false; }
+                else if (visibleChecked === visible.length) { selAll.checked = true; selAll.indeterminate = false; }
+                else { selAll.checked = false; selAll.indeterminate = true; }
+            }
+        }
+
+        if (selAll) {
+            // "Select all" only ever touches what's currently visible — a selection made under a
+            // different search/folder filter is left exactly as it was.
+            selAll.addEventListener('change', function () {
+                boxes.forEach(function (b) { if (isVisible(b)) { b.checked = selAll.checked; } });
+                updateState();
+            });
+        }
+
+        if (searchInput) { searchInput.addEventListener('input', applyFilters); }
+        if (folderSelect) { folderSelect.addEventListener('change', applyFilters); }
+
+        boxes.forEach(function (b) { b.addEventListener('change', updateState); });
+
+        applyFilters();
+    })();
+    </script>
+
+    <?php endif; ?>
+
+</div>

@@ -1,0 +1,574 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\System;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var array{ignoredFolders: string[], ignoredExtensions: string[]} $settings */
+/** @var array{ignoredFolders: string[], ignoredExtensions: string[]} $defaults */
+/** @var bool   $hasCustom   */
+$settings    = $this->settings ?? [];
+$defaults    = $this->defaults ?? [];
+$hasCustom   = $this->hasCustom ?? false;
+$moduleUrl   = $this->moduleUrl ?? '';
+$settingsUrl = $this->settingsUrl ?? '';
+$csrfToken   = $this->csrfToken ?? '';
+
+$historyUrl = $this->historyUrl ?? ($moduleUrl . '&view=history');
+$usageUrl   = $this->usageUrl   ?? ($moduleUrl . '&view=usage');
+$minifyUrl   = $this->minifyUrl   ?? ($moduleUrl . '&view=minify');
+$imagesUrl   = $this->imagesUrl   ?? ($moduleUrl . '&view=images');
+$licenseUrl = $this->licenseUrl ?? '';
+$activeNav  = $this->activeNav  ?? 'settings';
+$binCount   = (int) ($this->binCount ?? 0);
+$binLabel   = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks   = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'    => [$minifyUrl,    $L['nav_minify']    ?? '🗜 Minify'],
+    'images'    => [$imagesUrl,    $L['nav_images']    ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+
+$defaultFolders = $defaults['ignoredFolders'] ?? [];
+$defaultExtns   = $defaults['ignoredExtensions'] ?? [];
+
+$currentFolders = $settings['ignoredFolders'] ?? [];
+$currentExtns   = $settings['ignoredExtensions'] ?? [];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+/* ── Wrapper ─────────────────────────────────────────────────────────────── */
+.fi-settings-wrap {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 20px 0 32px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: var(--fi-text);
+    animation: uffFadeIn 0.25s ease;
+}
+
+/* ── Page header ─────────────────────────────────────────────────────────── */
+.fi-settings-hdr {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 16px; margin-bottom: 24px; flex-wrap: wrap;
+}
+.fi-settings-hdr-left { flex: 1 1 auto; }
+.fi-settings-title {
+    font-size: 1.4rem; font-weight: 700; letter-spacing: -0.02em;
+    margin: 0 0 4px; display: flex; align-items: center; gap: 10px;
+}
+.fi-settings-sub { font-size: 0.84rem; color: var(--fi-text-muted); }
+
+/* ── Status badge ────────────────────────────────────────────────────────── */
+.fi-cfg-badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 9px; border-radius: 100px;
+    font-size: 0.72rem; font-weight: 600; border: 1px solid;
+}
+.fi-cfg-badge--default { background: var(--fi-surface-3); color: var(--fi-text-muted); border-color: var(--fi-border); }
+.fi-cfg-badge--custom  { background: var(--fi-ok-bg); color: var(--fi-ok-text); border-color: var(--fi-ok-border); }
+
+/* ── Section card ────────────────────────────────────────────────────────── */
+.fi-settings-card {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    margin-bottom: 20px;
+    overflow: hidden;
+    animation: uffFadeUp 0.35s ease both;
+}
+.fi-settings-card:nth-child(1) { animation-delay: 0ms; }
+.fi-settings-card:nth-child(2) { animation-delay: 60ms; }
+
+.fi-settings-card-hdr {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--fi-border);
+    background: var(--fi-surface-2);
+}
+.fi-settings-card-icon { font-size: 1.1rem; }
+.fi-settings-card-title {
+    font-size: 0.9rem; font-weight: 700; color: var(--fi-text); flex: 1;
+}
+.fi-settings-card-body { padding: 18px; }
+
+/* ── Tag chip display ────────────────────────────────────────────────────── */
+.fi-tag-editor { margin-bottom: 14px; }
+.fi-tag-editor-label {
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.05em;
+    text-transform: uppercase; color: var(--fi-text-faint); margin-bottom: 8px;
+}
+.fi-chips {
+    display: flex; flex-wrap: wrap; gap: 6px; min-height: 32px;
+    padding: 6px; border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2);
+    margin-bottom: 10px;
+}
+.fi-chips-empty {
+    font-size: 0.82rem; color: var(--fi-text-faint); font-style: italic; align-self: center;
+}
+.fi-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 4px;
+    font-size: 0.8rem; font-family: ui-monospace, 'Cascadia Code', monospace;
+    background: var(--fi-surface-3); color: var(--fi-text);
+    border: 1px solid var(--fi-border);
+}
+.fi-chip--glob { border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.08); color: var(--fi-accent); }
+.fi-chip-rm {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 15px; height: 15px; border-radius: 50%;
+    border: none; background: none; cursor: pointer;
+    color: var(--fi-text-faint); font-size: 0.7rem; line-height: 1;
+    padding: 0; transition: background var(--fi-transition), color var(--fi-transition);
+}
+.fi-chip-rm:hover { background: var(--fi-danger-border); color: var(--fi-danger-text); }
+
+/* ── Add-entry row ───────────────────────────────────────────────────────── */
+.fi-add-row { display: flex; gap: 8px; align-items: stretch; }
+.fi-add-input {
+    flex: 1; padding: 7px 10px;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface); color: var(--fi-text);
+    font-size: 0.85rem; font-family: ui-monospace, monospace;
+    transition: border-color var(--fi-transition);
+    outline: none;
+}
+.fi-add-input:focus { border-color: var(--fi-accent); }
+.fi-add-input::placeholder { color: var(--fi-text-faint); font-family: inherit; }
+.fi-add-btn {
+    padding: 7px 14px; border-radius: var(--fi-radius-sm);
+    border: 1px solid var(--fi-accent); background: var(--fi-accent);
+    color: #fff; font-size: 0.84rem; font-weight: 600; cursor: pointer;
+    transition: background var(--fi-transition);
+    white-space: nowrap;
+}
+.fi-add-btn:hover { background: var(--fi-accent-h); }
+
+/* Hidden textarea used as form field */
+.fi-hidden-textarea { display: none; }
+
+/* ── Hint text ───────────────────────────────────────────────────────────── */
+.fi-field-hint {
+    font-size: 0.78rem; color: var(--fi-text-faint);
+    margin-top: 8px; line-height: 1.5;
+}
+.fi-field-hint code {
+    font-family: ui-monospace, monospace; font-size: 0.9em;
+    background: var(--fi-surface-3); padding: 1px 4px; border-radius: 3px;
+}
+
+/* ── Wildcard legend ─────────────────────────────────────────────────────── */
+.fi-wildcard-legend {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+}
+.fi-wl-item {
+    display: inline-flex; align-items: baseline; gap: 5px;
+    font-size: 0.78rem;
+}
+.fi-wl-code {
+    font-family: ui-monospace, monospace; font-size: 0.9em;
+    background: rgba(59,130,246,0.08); color: var(--fi-accent);
+    border: 1px solid rgba(59,130,246,0.25); padding: 1px 6px; border-radius: 3px;
+}
+.fi-wl-desc { color: var(--fi-text-muted); }
+
+/* ── Divider ─────────────────────────────────────────────────────────────── */
+.fi-settings-divider {
+    border: none; border-top: 1px solid var(--fi-border); margin: 24px 0;
+}
+
+/* ── Form actions ────────────────────────────────────────────────────────── */
+.fi-settings-actions {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding-top: 4px;
+}
+.fi-settings-actions-right { margin-left: auto; }
+
+/* ── Group heading ───────────────────────────────────────────────────────── */
+.fi-settings-group-hdr {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 0.7rem; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--fi-text-muted);
+    margin: 0 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 2px solid var(--fi-border);
+}
+
+/* ── Contao message overrides ────────────────────────────────────────────── */
+.fi-settings-wrap .tl_confirm,
+.fi-settings-wrap .tl_error {
+    border-radius: var(--fi-radius-sm);
+    margin-bottom: 18px;
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<div class="fi-settings-wrap">
+
+    <!-- ── Page header ───────────────────────────────────────────────── -->
+    <div class="fi-settings-hdr">
+        <div class="fi-settings-hdr-left">
+            <h2 class="fi-settings-title">
+                <?= $L['settings_page_title'] ?? 'Ignore Rule Settings' ?>
+                <?php if ($hasCustom): ?>
+                <span class="fi-cfg-badge fi-cfg-badge--custom"><?= $L['settings_badge_custom'] ?? 'custom' ?></span>
+                <?php else: ?>
+                <span class="fi-cfg-badge fi-cfg-badge--default"><?= $L['settings_badge_default'] ?? 'defaults' ?></span>
+                <?php endif; ?>
+            </h2>
+            <div class="fi-settings-sub"><?= $L['settings_sub'] ?? 'Files and folders matching these rules are excluded from all scans. Changes take effect on the next scan run.' ?></div>
+        </div>
+    </div>
+
+    <!-- ── Safety notice ─────────────────────────────────────────────── -->
+    <div class="fi-alert fi-alert--warn">
+        <span class="fi-alert-icon" aria-hidden="true">⚠</span>
+        <div><?= $L['settings_notice_php'] ?? '<strong>PHP, PHAR, and PHTML files are excluded by default</strong> to prevent accidentally deleting executable source code. Remove them only if you understand the implications.' ?></div>
+    </div>
+
+    <!-- ── Group: Scanning ──────────────────────────────────────────────── -->
+    <div class="fi-settings-group-hdr">
+        ⚡ <?= htmlspecialchars($L['settings_group_scanning'] ?? 'Scanning') ?>
+    </div>
+
+    <form method="POST" action="<?= htmlspecialchars($settingsUrl) ?>" id="fi-settings-form">
+        <input type="hidden" name="fi_action" value="fi_settings_save">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+
+        <!-- ── Ignored Folders ───────────────────────────────────────── -->
+        <div class="fi-settings-card">
+            <div class="fi-settings-card-hdr">
+                <span class="fi-settings-card-icon">📁</span>
+                <span class="fi-settings-card-title"><?= $L['settings_section_folders'] ?? 'Ignored Folders' ?></span>
+            </div>
+            <div class="fi-settings-card-body">
+                <div class="fi-tag-editor" id="fi-folder-editor">
+                    <div class="fi-tag-editor-label"><?= $L['settings_active_label'] ?? 'Active entries' ?></div>
+
+                    <!-- Live chip display (populated by JS) -->
+                    <div class="fi-chips" id="fi-folder-chips">
+                        <span class="fi-chips-empty" id="fi-folder-chips-empty" style="display:none"><?= htmlspecialchars($L['settings_empty_notice'] ?? 'No entries — all folders will be scanned') ?></span>
+                    </div>
+
+                    <!-- Add row -->
+                    <div class="fi-add-row">
+                        <input type="text" class="fi-add-input" id="fi-folder-input"
+                               placeholder="<?= htmlspecialchars($L['settings_add_folder'] ?? 'Add folder name or pattern…') ?>"
+                               aria-label="<?= htmlspecialchars($L['settings_add_folder'] ?? 'Add folder name or pattern…') ?>"
+                               maxlength="128" autocomplete="off" spellcheck="false">
+                        <button type="button" class="fi-add-btn" id="fi-folder-add-btn">
+                            <?= $L['settings_add_btn'] ?? '+ Add' ?>
+                        </button>
+                    </div>
+
+                    <!-- Hidden form field — synced by JS, submitted to PHP -->
+                    <textarea name="fi_folders[]" id="fi-folders-textarea" class="fi-hidden-textarea"
+                              aria-hidden="true"><?php
+                        foreach ($currentFolders as $f) {
+                            echo htmlspecialchars((string) $f) . "\n";
+                        }
+                    ?></textarea>
+
+                    <div class="fi-field-hint">
+                        <?= $L['settings_folders_desc'] ?? 'One folder name per entry, matched against the first segment of the upload-relative path (e.g., <code>archive</code> skips <code>files/archive/**</code>). Supports wildcard patterns.' ?>
+                    </div>
+                    <div class="fi-wildcard-legend">
+                        <span class="fi-wl-item"><span class="fi-wl-code">arch*</span><span class="fi-wl-desc"><?= $L['settings_wc_star'] ?? 'any suffix' ?></span></span>
+                        <span class="fi-wl-item"><span class="fi-wl-code">*backup*</span><span class="fi-wl-desc"><?= $L['settings_wc_star2'] ?? 'contains' ?></span></span>
+                        <span class="fi-wl-item"><span class="fi-wl-code">old?</span><span class="fi-wl-desc"><?= $L['settings_wc_q'] ?? 'single char' ?></span></span>
+                        <span class="fi-wl-item"><span class="fi-wl-code">[0-9]*</span><span class="fi-wl-desc"><?= $L['settings_wc_range'] ?? 'starts with digit' ?></span></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ── Ignored Extensions ─────────────────────────────────────── -->
+        <div class="fi-settings-card">
+            <div class="fi-settings-card-hdr">
+                <span class="fi-settings-card-icon">🗂</span>
+                <span class="fi-settings-card-title"><?= $L['settings_section_extns'] ?? 'Ignored Extensions' ?></span>
+            </div>
+            <div class="fi-settings-card-body">
+                <div class="fi-tag-editor" id="fi-ext-editor">
+                    <div class="fi-tag-editor-label"><?= $L['settings_active_label'] ?? 'Active entries' ?></div>
+
+                    <div class="fi-chips" id="fi-ext-chips">
+                        <span class="fi-chips-empty" id="fi-ext-chips-empty" style="display:none"><?= htmlspecialchars($L['settings_empty_ext_notice'] ?? 'No entries — all file types will be scanned') ?></span>
+                    </div>
+
+                    <div class="fi-add-row">
+                        <input type="text" class="fi-add-input" id="fi-ext-input"
+                               placeholder="<?= htmlspecialchars($L['settings_add_ext'] ?? 'Add extension (without dot)…') ?>"
+                               aria-label="<?= htmlspecialchars($L['settings_add_ext'] ?? 'Add extension (without dot)…') ?>"
+                               maxlength="20" autocomplete="off" spellcheck="false">
+                        <button type="button" class="fi-add-btn" id="fi-ext-add-btn">
+                            <?= $L['settings_add_btn'] ?? '+ Add' ?>
+                        </button>
+                    </div>
+
+                    <textarea name="fi_extensions[]" id="fi-extensions-textarea" class="fi-hidden-textarea"
+                              aria-hidden="true"><?php
+                        foreach ($currentExtns as $ext) {
+                            echo htmlspecialchars((string) $ext) . "\n";
+                        }
+                    ?></textarea>
+
+                    <div class="fi-field-hint">
+                        <?= $L['settings_extns_desc'] ?? 'Enter extensions <strong>without</strong> a leading dot (e.g., <code>php</code>, not <code>.php</code>). Supports wildcard patterns like <code>ph*</code>.' ?>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ── Info notice ──────────────────────────────────────────────── -->
+        <div class="fi-alert fi-alert--info">
+            <span class="fi-alert-icon" aria-hidden="true">ℹ</span>
+            <div><?= $L['settings_wildcard_hint'] ?? '<strong>Wildcard patterns</strong> are supported: <code>*</code> matches any sequence of characters, <code>?</code> matches a single character, <code>[abc]</code> matches a character class. Regex patterns are not yet supported.' ?></div>
+        </div>
+
+        <hr class="fi-settings-divider">
+
+        <!-- ── Form actions ──────────────────────────────────────────── -->
+        <div class="fi-settings-actions">
+            <button type="submit" class="fi-btn fi-btn-primary" id="fi-save-btn">
+                <?= $L['settings_btn_save'] ?? '💾 Save Settings' ?>
+            </button>
+            <?php if ($hasCustom): ?>
+            <span class="fi-settings-actions-right">
+                <button type="button" class="fi-btn fi-btn-danger-soft" id="fi-reset-btn">
+                    <?= $L['settings_btn_reset'] ?? '↺ Reset to Defaults' ?>
+                </button>
+            </span>
+            <?php endif; ?>
+        </div>
+
+    </form><!-- /#fi-settings-form -->
+
+    <!-- ── Reset confirmation form (hidden, submitted by JS) ─────────── -->
+    <?php if ($hasCustom): ?>
+    <form method="POST" action="<?= htmlspecialchars($settingsUrl) ?>" id="fi-reset-form" style="display:none">
+        <input type="hidden" name="fi_action" value="fi_settings_reset">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+    </form>
+    <?php endif; ?>
+
+</div><!-- /.fi-settings-wrap -->
+
+<script>
+(function () {
+    'use strict';
+
+    /* ── Translations injected from PHP ────────────────────────────────── */
+    var LANG = {
+        confirmReset:   <?= json_encode($L['settings_confirm_reset'] ?? 'Reset to defaults? All custom settings will be lost.') ?>,
+        emptyFolder:    <?= json_encode($L['settings_empty_notice'] ?? 'No entries — all folders will be scanned') ?>,
+        emptyExt:       <?= json_encode($L['settings_empty_ext_notice'] ?? 'No entries — all file types will be scanned') ?>,
+        defaultBadge:   <?= json_encode($L['settings_badge_default_entry'] ?? 'default') ?>,
+        globBadge:      <?= json_encode($L['settings_badge_glob'] ?? 'wildcard') ?>,
+        removeLabel:    <?= json_encode($L['settings_remove_entry'] ?? 'Remove') ?>,
+    };
+
+    /* ── Defaults (for badge display) ──────────────────────────────────── */
+    var DEFAULT_FOLDERS = <?= json_encode(array_values($defaultFolders)) ?>;
+    var DEFAULT_EXTNS   = <?= json_encode(array_values($defaultExtns)) ?>;
+
+    /* ── HTML escape ────────────────────────────────────────────────────── */
+    function esc(s) {
+        return String(s)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    /* ── Glob detection ─────────────────────────────────────────────────── */
+    function isGlob(s) {
+        return s.indexOf('*') !== -1 || s.indexOf('?') !== -1 || s.indexOf('[') !== -1;
+    }
+
+    /* ── Read entries from hidden textarea ──────────────────────────────── */
+    function getEntries(textarea) {
+        return textarea.value.split('\n')
+            .map(function (l) { return l.trim(); })
+            .filter(function (l) { return l !== ''; });
+    }
+
+    /* ── Write entries back to hidden textarea ──────────────────────────── */
+    function setEntries(textarea, entries) {
+        textarea.value = entries.join('\n');
+    }
+
+    /* ── Build chip element ─────────────────────────────────────────────── */
+    function buildChip(value, defaultSet) {
+        var isDefault = defaultSet.indexOf(value) !== -1;
+        var glob      = isGlob(value);
+        var chip = document.createElement('span');
+        chip.className = 'fi-chip' + (glob ? ' fi-chip--glob' : '');
+        chip.dataset.value = value;
+
+        var label = glob
+            ? esc(value) + ' <small style="opacity:.65">(' + esc(LANG.globBadge) + ')</small>'
+            : esc(value);
+
+        var badge = isDefault
+            ? ' <small style="opacity:.5;font-family:inherit">(' + esc(LANG.defaultBadge) + ')</small>'
+            : '';
+
+        var rmBtn = '<button type="button" class="fi-chip-rm" aria-label="' + esc(LANG.removeLabel) + '" data-rm="' + esc(value) + '">×</button>';
+
+        chip.innerHTML = label + badge + rmBtn;
+        return chip;
+    }
+
+    /* ── Render chips from textarea ─────────────────────────────────────── */
+    function renderChips(textarea, chipsEl, emptyEl, defaultSet) {
+        var entries = getEntries(textarea);
+        // Clear existing chips (keep empty notice)
+        Array.prototype.slice.call(chipsEl.querySelectorAll('.fi-chip'))
+            .forEach(function (el) { el.parentNode.removeChild(el); });
+
+        if (entries.length === 0) {
+            emptyEl.style.display = '';
+        } else {
+            emptyEl.style.display = 'none';
+            entries.forEach(function (v) {
+                chipsEl.insertBefore(buildChip(v, defaultSet), emptyEl);
+            });
+        }
+    }
+
+    /* ── Wire up one tag editor ─────────────────────────────────────────── */
+    function initEditor(opts) {
+        var textarea  = document.getElementById(opts.textareaId);
+        var chipsEl   = document.getElementById(opts.chipsId);
+        var emptyEl   = document.getElementById(opts.emptyId);
+        var inputEl   = document.getElementById(opts.inputId);
+        var addBtnEl  = document.getElementById(opts.addBtnId);
+        var defaultSet = opts.defaultSet;
+
+        if (!textarea || !chipsEl || !inputEl || !addBtnEl) return;
+
+        /* Initial render */
+        renderChips(textarea, chipsEl, emptyEl, defaultSet);
+
+        /* Remove chip on click */
+        chipsEl.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-rm]');
+            if (!btn) return;
+            var val = btn.dataset.rm;
+            var entries = getEntries(textarea).filter(function (v) { return v !== val; });
+            setEntries(textarea, entries);
+            renderChips(textarea, chipsEl, emptyEl, defaultSet);
+        });
+
+        /* Add entry */
+        function addEntry() {
+            var raw = inputEl.value.trim().replace(/^\.+/, ''); // strip leading dots for extensions
+            if (raw === '') return;
+
+            // De-duplicate
+            var entries = getEntries(textarea);
+            if (entries.indexOf(raw) !== -1) {
+                inputEl.value = '';
+                return;
+            }
+            entries.push(raw);
+            setEntries(textarea, entries);
+            renderChips(textarea, chipsEl, emptyEl, defaultSet);
+            inputEl.value = '';
+            inputEl.focus();
+        }
+
+        addBtnEl.addEventListener('click', addEntry);
+        inputEl.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); addEntry(); }
+        });
+    }
+
+    /* ── Initialise both editors ─────────────────────────────────────────── */
+    initEditor({
+        textareaId: 'fi-folders-textarea',
+        chipsId:    'fi-folder-chips',
+        emptyId:    'fi-folder-chips-empty',
+        inputId:    'fi-folder-input',
+        addBtnId:   'fi-folder-add-btn',
+        defaultSet: DEFAULT_FOLDERS,
+    });
+
+    initEditor({
+        textareaId: 'fi-extensions-textarea',
+        chipsId:    'fi-ext-chips',
+        emptyId:    'fi-ext-chips-empty',
+        inputId:    'fi-ext-input',
+        addBtnId:   'fi-ext-add-btn',
+        defaultSet: DEFAULT_EXTNS,
+    });
+
+    /* ── Before form submit: convert textarea newlines to individual inputs ── */
+    /*
+     * The hidden textareas are used as the JS state store, but PHP expects
+     * fi_folders[] and fi_extensions[] as arrays of hidden inputs.
+     * On submit we inject individual hidden inputs for each entry.
+     */
+    var form = document.getElementById('fi-settings-form');
+    if (form) {
+        form.addEventListener('submit', function () {
+            ['fi-folders-textarea', 'fi-extensions-textarea'].forEach(function (taId) {
+                var ta = document.getElementById(taId);
+                if (!ta) return;
+                var name    = ta.name;
+                var entries = getEntries(ta);
+                // Remove the textarea from submission
+                ta.name = '';
+                // Inject individual hidden inputs
+                entries.forEach(function (v) {
+                    var inp = document.createElement('input');
+                    inp.type  = 'hidden';
+                    inp.name  = name;
+                    inp.value = v;
+                    form.appendChild(inp);
+                });
+            });
+        });
+    }
+
+    /* ── Reset button ──────────────────────────────────────────────────── */
+    var resetBtn  = document.getElementById('fi-reset-btn');
+    var resetForm = document.getElementById('fi-reset-form');
+    if (resetBtn && resetForm) {
+        resetBtn.addEventListener('click', function () {
+            if (window.confirm(LANG.confirmReset)) {
+                resetForm.submit();
+            }
+        });
+    }
+
+}());
+</script>

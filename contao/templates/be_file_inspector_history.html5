@@ -1,0 +1,497 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\ScanRecord;
+use Vtinnovations\FileInspector\Enum\ScanMode;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var list<ScanRecord> $records */
+$records   = $this->records ?? [];
+$moduleUrl = $this->moduleUrl ?? '';
+$csrfToken = $this->csrfToken ?? '';
+$retention = $this->retention ?? ['enabled' => true, 'maxAgeDays' => 30];
+$retEnabled = (bool) ($retention['enabled'] ?? true);
+$retDays    = (int) ($retention['maxAgeDays'] ?? 30);
+
+$activeNav   = $this->activeNav   ?? 'history';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl    = $this->minifyUrl    ?? ($moduleUrl . '&view=minify');
+$imagesUrl    = $this->imagesUrl    ?? ($moduleUrl . '&view=images');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'    => [$minifyUrl,    $L['nav_minify']    ?? '🗜 Minify'],
+    'images'    => [$imagesUrl,    $L['nav_images']    ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+/* Design tokens (the --fi-* palette, incl. the scan-mode badge tokens) and
+   shared components come from the be_file_inspector_styles partial
+   above. Only page-specific styles live below. */
+
+/* ── Animations ──────────────────────────────────────────────────────────── */
+@keyframes uffFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+@keyframes uffFadeIn { from { opacity:0; } to { opacity:1; } }
+@keyframes uffBounce { 0%{transform:scale(.8);opacity:0} 60%{transform:scale(1.05);opacity:1} 100%{transform:scale(1)} }
+
+/* ── Page wrapper ────────────────────────────────────────────────────────── */
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 1080px; margin: 0 auto; }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+
+/* ── Page header chip ─────────────────────────────────────────────────────── */
+.fi-hist-header {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 10px; margin-bottom: 20px;
+    animation: uffFadeIn 0.35s ease;
+}
+.fi-hist-title {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 1em; font-weight: 600; color: var(--fi-text);
+}
+.fi-hist-icon { font-size: 1.4em; animation: uffBounce 0.5s ease; }
+
+.fi-new-scan-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 16px;
+    background: var(--fi-accent); color: #fff;
+    font-size: 0.87em; font-weight: 600;
+    border-radius: var(--fi-radius-sm); text-decoration: none;
+    box-shadow: 0 2px 8px rgba(59,130,246,0.35);
+    transition: background var(--fi-transition), box-shadow var(--fi-transition), transform 0.1s;
+}
+.fi-new-scan-btn:hover { background: var(--fi-accent-h); box-shadow: 0 4px 14px rgba(59,130,246,0.45); transform: translateY(-1px); }
+.fi-new-scan-btn:active { transform: scale(0.97); }
+
+.fi-hist-header-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.fi-ghost-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 8px 16px;
+    background: var(--fi-surface); color: var(--fi-text-muted);
+    font-size: 0.87em; font-weight: 600;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    text-decoration: none;
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+}
+.fi-ghost-btn:hover { background: var(--fi-surface-2); color: var(--fi-accent); border-color: var(--fi-accent); }
+
+/* ── Empty state ─────────────────────────────────────────────────────────── */
+.fi-empty {
+    display: flex; flex-direction: column; align-items: center;
+    padding: 60px 24px; text-align: center;
+    animation: uffFadeUp 0.5s ease;
+}
+.fi-empty[hidden] { display: none; }
+.fi-empty-icon { font-size: 3.5em; margin-bottom: 14px; }
+.fi-empty-title { font-size: 1.1em; font-weight: 600; color: var(--fi-text); margin-bottom: 6px; }
+.fi-empty-sub { font-size: 0.9em; color: var(--fi-text-muted); max-width: 360px; line-height: 1.6; margin-bottom: 20px; }
+
+/* ── History cards ────────────────────────────────────────────────────────── */
+.fi-hist-list {
+    display: flex; flex-direction: column; gap: 10px;
+}
+
+.fi-hist-card {
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm);
+    overflow: hidden;
+    opacity: 0;
+    animation: uffFadeUp 0.35s ease forwards;
+    transition: box-shadow var(--fi-transition), border-color var(--fi-transition);
+}
+<?php for ($i = 1; $i <= 10; $i++): ?>
+.fi-hist-card:nth-child(<?= $i ?>) { animation-delay: <?= ($i - 1) * 40 ?>ms; }
+<?php endfor; ?>
+.fi-hist-card:nth-child(n+11) { animation-delay: 400ms; }
+.fi-hist-card:hover { box-shadow: var(--fi-shadow); border-color: rgba(59,130,246,0.3); }
+
+.fi-hist-card-head {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--fi-border);
+    background: var(--fi-surface-2);
+}
+
+.fi-hist-id {
+    font-size: 0.75em; font-weight: 700;
+    color: var(--fi-text-faint);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+
+.fi-hist-ts {
+    font-size: 0.82em; color: var(--fi-text-muted); flex: 1; min-width: 0;
+}
+.fi-hist-operator {
+    font-size: 0.78em; color: var(--fi-text-faint);
+    padding: 2px 8px; background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: 100px; white-space: nowrap; max-width: 140px;
+    overflow: hidden; text-overflow: ellipsis;
+}
+.fi-hist-duration {
+    font-size: 0.78em; color: var(--fi-text-faint); white-space: nowrap;
+}
+
+.fi-hist-card-body {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 6px 20px; padding: 12px 16px;
+}
+
+/* Mini stat pills */
+.fi-mini-stat {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 0.82em;
+}
+.fi-mini-val { font-weight: 700; font-size: 1.05em; }
+.fi-mini-lbl { color: var(--fi-text-muted); }
+.fi-mini-stat--ok     .fi-mini-val { color: var(--fi-ok-dot); }
+.fi-mini-stat--warn   .fi-mini-val { color: var(--fi-warn-dot); }
+.fi-mini-stat--danger .fi-mini-val { color: var(--fi-danger-dot); }
+.fi-mini-stat--neutral .fi-mini-val { color: var(--fi-text); }
+
+.fi-savings-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 9px; border-radius: 100px;
+    font-size: 0.76em; font-weight: 700;
+    background: var(--fi-danger-bg); color: var(--fi-danger-text);
+    border: 1px solid var(--fi-danger-border);
+    margin-left: auto;
+}
+
+.fi-hist-view-btn {
+    margin-left: auto;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 14px;
+    background: var(--fi-surface-2); color: var(--fi-text-muted);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    font-size: 0.82em; font-weight: 500; text-decoration: none;
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+    white-space: nowrap; flex-shrink: 0;
+}
+.fi-hist-view-btn:hover {
+    background: var(--fi-accent); color: #fff;
+    border-color: var(--fi-accent);
+}
+
+.fi-no-results-file {
+    padding: 5px 12px;
+    font-size: 0.76em; color: var(--fi-text-faint);
+    font-style: italic;
+    margin-left: auto;
+}
+
+.fi-sep { color: var(--fi-border); }
+
+/* ── Retention (auto-delete) settings bar ─────────────────────────────────── */
+.fi-retention {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    padding: 12px 16px; margin-bottom: 16px;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm);
+    font-size: 0.86em;
+}
+.fi-retention-toggle { display: inline-flex; align-items: center; gap: 6px; color: var(--fi-text); font-weight: 600; cursor: pointer; }
+.fi-retention-toggle input { cursor: pointer; }
+.fi-retention-days {
+    width: 70px; padding: 5px 8px; text-align: center;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); color: var(--fi-text); font-variant-numeric: tabular-nums;
+}
+.fi-retention-days:focus { outline: none; border-color: var(--fi-accent); box-shadow: 0 0 0 3px rgba(59,130,246,0.15); }
+.fi-retention-unit { color: var(--fi-text-muted); }
+.fi-retention-save {
+    display: inline-flex; align-items: center; gap: 5px; padding: 6px 14px; cursor: pointer;
+    background: var(--fi-accent); color: #fff; border: 0; border-radius: var(--fi-radius-sm);
+    font-size: 0.95em; font-weight: 600; transition: background var(--fi-transition);
+}
+.fi-retention-save:hover { background: var(--fi-accent-h); }
+.fi-retention-hint { color: var(--fi-text-faint); font-size: 0.92em; flex-basis: 100%; }
+
+/* ── Per-scan delete button ───────────────────────────────────────────────── */
+.fi-hist-del-form { display: inline-flex; margin: 0; }
+.fi-hist-del-btn {
+    display: inline-flex; align-items: center; gap: 5px; padding: 5px 12px; cursor: pointer;
+    background: var(--fi-surface-2); color: var(--fi-danger-text);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    font-size: 0.82em; font-weight: 600; white-space: nowrap;
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+}
+.fi-hist-del-btn:hover { background: var(--fi-danger-bg); border-color: var(--fi-danger-border); }
+
+@media (max-width: 600px) {
+    .fi-hist-card-head { flex-direction: column; align-items: flex-start; }
+    .fi-hist-view-btn  { margin-left: 0; }
+    .fi-savings-chip   { margin-left: 0; }
+}
+</style>
+
+<!-- ── Header buttons ─────────────────────────────────────────────────────── -->
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['history_page_title'] ?></h2>
+
+<div class="fi-wrap">
+
+    <div class="fi-hist-header">
+        <div class="fi-hist-title">
+            <span class="fi-hist-icon">🕐</span>
+            <?php $cnt = count($records); ?>
+            <?= sprintf($cnt === 1 ? $L['history_n_scans'] : $L['history_n_scans_pl'], $cnt) ?>
+        </div>
+        <div class="fi-hist-header-actions">
+            <a href="<?= htmlspecialchars($moduleUrl . '&view=usage') ?>" class="fi-ghost-btn">
+                <?= $L['nav_usage'] ?? '🔎 Usage Explorer' ?>
+            </a>
+            <a href="<?= htmlspecialchars($moduleUrl) ?>&scan=run" class="fi-new-scan-btn">
+                <?= $L['history_btn_new_scan'] ?>
+            </a>
+        </div>
+    </div>
+
+    <!-- ── Auto-delete (retention) settings ──────────────────────────────── -->
+    <form method="post" action="<?= htmlspecialchars($moduleUrl . '&view=history') ?>" class="fi-retention">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+        <input type="hidden" name="fi_action" value="fi_retention_save">
+        <label class="fi-retention-toggle">
+            <input type="checkbox" name="fi_retention_enabled" value="1" <?= $retEnabled ? 'checked' : '' ?>>
+            <span><?= $L['ret_enable'] ?? 'Automatically delete scans older than' ?></span>
+        </label>
+        <input type="number" name="fi_retention_days" class="fi-retention-days"
+               min="1" max="3650" value="<?= $retDays ?>"
+               aria-label="<?= htmlspecialchars($L['ret_days_label'] ?? 'Number of days to keep scans') ?>">
+        <span class="fi-retention-unit"><?= $L['ret_days'] ?? 'days' ?></span>
+        <button type="submit" class="fi-retention-save"><?= $L['ret_save'] ?? '💾 Save' ?></button>
+        <span class="fi-retention-hint"><?= $L['ret_hint'] ?? 'The most recent scan is always kept.' ?></span>
+    </form>
+
+    <?php if ([] === $records): ?>
+    <div class="fi-empty">
+        <div class="fi-empty-icon">📋</div>
+        <div class="fi-empty-title"><?= $L['history_empty_title'] ?></div>
+        <p class="fi-empty-sub"><?= $L['history_empty_msg'] ?></p>
+        <a href="<?= htmlspecialchars($moduleUrl) ?>&scan=run" class="fi-new-scan-btn">
+            <?= $L['history_btn_start_first'] ?>
+        </a>
+    </div>
+    <?php else: ?>
+
+    <!-- ── Sort / filter / search controls (client-side over the loaded set) ── -->
+    <?php $ctlInput = 'padding:7px 11px;border:1px solid var(--fi-border);border-radius:var(--fi-radius-sm);background:var(--fi-surface);color:var(--fi-text);font-size:0.85em;'; ?>
+    <div class="fi-hist-controls" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+        <input type="search" id="fi-hist-search" aria-label="<?= htmlspecialchars($L['hist_search_ph'] ?? 'Search scans') ?>"
+               placeholder="🔍 <?= htmlspecialchars($L['hist_search_ph'] ?? 'Search scans…') ?>"
+               style="flex:1 1 200px;min-width:160px;<?= $ctlInput ?>">
+        <label style="font-size:0.8em;color:var(--fi-text-muted);"><?= htmlspecialchars($L['hist_filter_label'] ?? 'Mode') ?>
+            <select id="fi-hist-mode" style="<?= $ctlInput ?>margin-left:4px;">
+                <option value=""><?= htmlspecialchars($L['hist_filter_all'] ?? 'All') ?></option>
+                <option value="normal"><?= htmlspecialchars($L['hist_filter_normal'] ?? 'Normal') ?></option>
+                <option value="deep"><?= htmlspecialchars($L['hist_filter_deep'] ?? 'Deep') ?></option>
+            </select>
+        </label>
+        <label style="font-size:0.8em;color:var(--fi-text-muted);"><?= htmlspecialchars($L['hist_sort_label'] ?? 'Sort') ?>
+            <select id="fi-hist-sort" style="<?= $ctlInput ?>margin-left:4px;">
+                <option value="newest"><?= htmlspecialchars($L['hist_sort_newest'] ?? 'Newest first') ?></option>
+                <option value="oldest"><?= htmlspecialchars($L['hist_sort_oldest'] ?? 'Oldest first') ?></option>
+                <option value="duration"><?= htmlspecialchars($L['hist_sort_duration'] ?? 'Longest duration') ?></option>
+                <option value="unref"><?= htmlspecialchars($L['hist_sort_unref'] ?? 'Most unreferenced') ?></option>
+            </select>
+        </label>
+    </div>
+
+    <div class="fi-empty" id="fi-hist-no-matches" hidden>
+        <span class="fi-empty-icon" aria-hidden="true">🔍</span>
+        <div class="fi-empty-title"><?= htmlspecialchars($L['hist_no_matches'] ?? 'No scans match your filters') ?></div>
+    </div>
+
+    <div class="fi-hist-list" id="fi-hist-list">
+        <?php foreach ($records as $rec): ?>
+        <?php
+        $modeCls     = $rec->mode === ScanMode::Deep ? 'fi-mode-badge--deep' : 'fi-mode-badge--normal';
+        $modeIcon    = $rec->mode === ScanMode::Deep ? '🔬' : '⚡';
+        $viewUrl     = htmlspecialchars($moduleUrl . '&view=detail&id=' . $rec->id);
+        $durationSec = $rec->durationMs / 1000;
+        $searchBlob  = strtolower(trim('#' . $rec->id . ' ' . $rec->mode->label() . ' ' . $rec->operator . ' '
+                       . Date::parse(Config::get('datimFormat'), $rec->createdAt->getTimestamp())));
+        ?>
+        <div class="fi-hist-card"
+             data-mode="<?= htmlspecialchars($rec->mode->value) ?>"
+             data-ts="<?= $rec->createdAt->getTimestamp() ?>"
+             data-dur="<?= $rec->durationMs ?>"
+             data-files="<?= $rec->totalFiles ?>"
+             data-unref="<?= $rec->unreferencedCount ?>"
+             data-search="<?= htmlspecialchars($searchBlob) ?>">
+            <div class="fi-hist-card-head">
+                <span class="fi-hist-id">#<?= $rec->id ?></span>
+
+                <span class="fi-mode-badge <?= $modeCls ?>">
+                    <?= $modeIcon ?> <?= htmlspecialchars($rec->mode->label()) ?>
+                </span>
+
+                <span class="fi-hist-ts">
+                    <?= Date::parse(Config::get('datimFormat'), $rec->createdAt->getTimestamp()) ?>
+                </span>
+
+                <?php if ('' !== $rec->operator && 'system' !== $rec->operator): ?>
+                <span class="fi-hist-operator" title="<?= htmlspecialchars($rec->operator) ?>">
+                    👤 <?= htmlspecialchars($rec->operator) ?>
+                </span>
+                <?php endif; ?>
+
+                <span class="fi-hist-duration">
+                    ⏱ <?= number_format($durationSec, $durationSec < 10 ? 2 : 1) ?>&nbsp;s
+                </span>
+            </div>
+
+            <div class="fi-hist-card-body">
+                <span class="fi-mini-stat fi-mini-stat--neutral">
+                    <span class="fi-mini-val"><?= number_format($rec->totalFiles) ?></span>
+                    <span class="fi-mini-lbl"><?= $L['history_lbl_files'] ?></span>
+                </span>
+
+                <span class="fi-sep">·</span>
+
+                <span class="fi-mini-stat fi-mini-stat--ok">
+                    <span class="fi-mini-val"><?= number_format($rec->referencedCount) ?></span>
+                    <span class="fi-mini-lbl"><?= $L['history_lbl_referenced'] ?></span>
+                </span>
+
+                <?php if ($rec->uncertainCount > 0): ?>
+                <span class="fi-sep">·</span>
+                <span class="fi-mini-stat fi-mini-stat--warn">
+                    <span class="fi-mini-val"><?= number_format($rec->uncertainCount) ?></span>
+                    <span class="fi-mini-lbl"><?= $L['history_lbl_uncertain'] ?></span>
+                </span>
+                <?php endif; ?>
+
+                <span class="fi-sep">·</span>
+
+                <span class="fi-mini-stat fi-mini-stat--danger">
+                    <span class="fi-mini-val"><?= number_format($rec->unreferencedCount) ?></span>
+                    <span class="fi-mini-lbl"><?= $L['history_lbl_unreferenced'] ?></span>
+                </span>
+
+                <?php if ($rec->unreferencedBytes > 0): ?>
+                <span class="fi-savings-chip">
+                    💾 <?= System::getReadableSize($rec->unreferencedBytes) ?>
+                </span>
+                <?php endif; ?>
+
+                <?php
+                // Determine if results file exists so we can show or hide the View button.
+                // We pass $projectDir via server environment as a fallback since the template
+                // doesn't receive it directly; hasStoredResults() handles the file check.
+                $hasFile = false;
+                try {
+                    $container  = \Contao\System::getContainer();
+                    $projectDir = (string) $container->getParameter('kernel.project_dir');
+                    $hasFile    = $rec->hasStoredResults($projectDir);
+                } catch (\Throwable) { }
+                ?>
+                <?php if ($hasFile): ?>
+                <a href="<?= $viewUrl ?>" class="fi-hist-view-btn">
+                    <?= $L['history_btn_details'] ?>
+                </a>
+                <?php else: ?>
+                <span class="fi-no-results-file"><?= $L['history_file_missing'] ?></span>
+                <?php endif; ?>
+
+                <form method="post" action="<?= htmlspecialchars($moduleUrl . '&view=history') ?>" class="fi-hist-del-form"
+                      onsubmit="return confirm('<?= htmlspecialchars(sprintf($L['history_delete_confirm'] ?? 'Delete scan #%d permanently? This cannot be undone.', $rec->id), ENT_QUOTES) ?>');">
+                    <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+                    <input type="hidden" name="fi_action" value="fi_scan_delete">
+                    <input type="hidden" name="fi_scan_id" value="<?= $rec->id ?>">
+                    <button type="submit" class="fi-hist-del-btn" title="<?= htmlspecialchars($L['history_delete'] ?? 'Delete scan') ?>">
+                        <?= $L['history_delete'] ?? '🗑 Delete' ?>
+                    </button>
+                </form>
+            </div>
+        </div>
+        <?php endforeach; ?>
+    </div>
+
+    <script>
+    (function () {
+        var list   = document.getElementById('fi-hist-list');
+        var search = document.getElementById('fi-hist-search');
+        var mode   = document.getElementById('fi-hist-mode');
+        var sort   = document.getElementById('fi-hist-sort');
+        var empty  = document.getElementById('fi-hist-no-matches');
+        if (!list) { return; }
+
+        var cards = Array.prototype.slice.call(list.querySelectorAll('.fi-hist-card'));
+        var num = function (el, attr) { return parseInt(el.getAttribute(attr), 10) || 0; };
+
+        function apply() {
+            var q    = (search.value || '').trim().toLowerCase();
+            var m    = mode.value;
+            var s    = sort.value;
+            var shown = 0;
+
+            // Filter.
+            cards.forEach(function (c) {
+                var okText = !q || (c.getAttribute('data-search') || '').indexOf(q) !== -1;
+                var okMode = !m || c.getAttribute('data-mode') === m;
+                var visible = okText && okMode;
+                c.style.display = visible ? '' : 'none';
+                if (visible) { shown++; }
+            });
+
+            // Sort (only the visible ones need to read correctly; reorder all).
+            var sorted = cards.slice().sort(function (a, b) {
+                switch (s) {
+                    case 'oldest':   return num(a, 'data-ts')  - num(b, 'data-ts');
+                    case 'duration': return num(b, 'data-dur') - num(a, 'data-dur');
+                    case 'unref':    return num(b, 'data-unref') - num(a, 'data-unref');
+                    default:         return num(b, 'data-ts')  - num(a, 'data-ts'); // newest
+                }
+            });
+            sorted.forEach(function (c) { list.appendChild(c); });
+
+            if (empty) { empty.hidden = shown !== 0; }
+            list.style.display = shown === 0 ? 'none' : '';
+        }
+
+        search.addEventListener('input', apply);
+        mode.addEventListener('change', apply);
+        sort.addEventListener('change', apply);
+        apply();
+    })();
+    </script>
+
+    <?php endif; ?>
+
+</div>

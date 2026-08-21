@@ -1,0 +1,5 @@
+# Loaded by ContaoManager\Plugin::getRouteCollection(). The only HTTP route this bundle owns is the
+# endpoint the vendor delivers record updates to; everything else lives behind the Contao backend.
+file_inspector_delivery:
+    resource: '../src/Controller/RecordDeliveryController.php'
+    type: attribute

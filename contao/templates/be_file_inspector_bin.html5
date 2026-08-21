@@ -1,0 +1,265 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\BinEntry;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var list<BinEntry> $entries */
+$entries   = $this->entries ?? [];
+$totalSize = (int) ($this->totalSize ?? 0);
+$moduleUrl = $this->moduleUrl ?? '';
+$binUrl    = $this->binUrl ?? ($moduleUrl . '&view=bin');
+$csrfToken = $this->csrfToken ?? '';
+
+$activeNav   = $this->activeNav   ?? 'bin';
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl   = $this->minifyUrl   ?? ($moduleUrl . '&view=minify');
+$imagesUrl   = $this->imagesUrl   ?? ($moduleUrl . '&view=images');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'   => [$minifyUrl,   $L['nav_minify']   ?? '🗜 Minify'],
+    'images'   => [$imagesUrl,   $L['nav_images']   ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$binUrl,      $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+@keyframes uffFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+@keyframes uffFadeIn { from { opacity:0; } to { opacity:1; } }
+@keyframes uffBounce { 0%{transform:scale(.8);opacity:0} 60%{transform:scale(1.05);opacity:1} 100%{transform:scale(1)} }
+
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 1080px; margin: 0 auto; }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+
+.fi-bin-header {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 10px; margin-bottom: 18px; animation: uffFadeIn 0.35s ease;
+}
+.fi-bin-title { display: flex; align-items: center; gap: 10px; font-size: 1em; font-weight: 600; }
+.fi-bin-icon { font-size: 1.4em; animation: uffBounce 0.5s ease; }
+.fi-bin-size-chip {
+    display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border-radius: 100px;
+    font-size: 0.78em; font-weight: 700; background: var(--fi-surface-2);
+    color: var(--fi-text-muted); border: 1px solid var(--fi-border);
+}
+
+.fi-empty { display: flex; flex-direction: column; align-items: center; padding: 60px 24px; text-align: center; animation: uffFadeUp 0.5s ease; }
+.fi-empty-icon { font-size: 3.5em; margin-bottom: 14px; }
+.fi-empty-title { font-size: 1.1em; font-weight: 600; margin-bottom: 6px; }
+.fi-empty-sub { font-size: 0.9em; color: var(--fi-text-muted); max-width: 380px; line-height: 1.6; }
+
+.fi-bin-toolbar {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+    padding: 10px 14px; margin-bottom: 14px;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm); font-size: 0.86em;
+}
+.fi-bin-selall { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.fi-bin-toolbar-spacer { margin-left: auto; }
+
+.fi-btn2 {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; cursor: pointer;
+    border-radius: var(--fi-radius-sm); font-size: 0.85em; font-weight: 600;
+    border: 1px solid var(--fi-border); background: var(--fi-surface-2); color: var(--fi-text);
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+    text-decoration: none;
+}
+.fi-btn2:hover { background: var(--fi-surface); border-color: var(--fi-accent); }
+.fi-btn2--restore { color: #fff; background: var(--fi-accent); border-color: var(--fi-accent); }
+.fi-btn2--restore:hover { background: var(--fi-accent-h); }
+.fi-btn2--danger { color: var(--fi-danger-text); }
+.fi-btn2--danger:hover { background: var(--fi-danger-bg); border-color: var(--fi-danger-border); }
+.fi-btn2:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.fi-bin-list { display: flex; flex-direction: column; gap: 8px; }
+.fi-bin-card {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
+    padding: 12px 14px; background: var(--fi-surface);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm); opacity: 0; animation: uffFadeUp 0.35s ease forwards;
+    transition: box-shadow var(--fi-transition), border-color var(--fi-transition);
+}
+<?php for ($i = 1; $i <= 12; $i++): ?>
+.fi-bin-card:nth-child(<?= $i ?>) { animation-delay: <?= ($i - 1) * 35 ?>ms; }
+<?php endfor; ?>
+.fi-bin-card:hover { box-shadow: var(--fi-shadow); border-color: rgba(59,130,246,0.3); }
+.fi-bin-check { flex-shrink: 0; }
+.fi-bin-main { flex: 1 1 260px; min-width: 0; }
+.fi-bin-name { font-weight: 600; font-size: 0.92em; word-break: break-all; }
+.fi-bin-path { font-size: 0.78em; color: var(--fi-text-faint); word-break: break-all; }
+.fi-bin-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 0.78em; color: var(--fi-text-muted); }
+.fi-bin-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-shrink: 0; }
+.fi-bin-warn { color: var(--fi-warn-text); font-weight: 600; }
+.fi-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+.fi-status-dot--ok { background: var(--fi-ok-dot); }
+.fi-status-dot--warn { background: var(--fi-warn-dot); }
+.fi-status-dot--danger { background: var(--fi-danger-dot); }
+
+@media (max-width: 640px) {
+    .fi-bin-actions { margin-left: 0; width: 100%; }
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['bin_page_title'] ?? 'Recycle Bin' ?></h2>
+
+<div class="fi-wrap">
+
+    <div class="fi-bin-header">
+        <div class="fi-bin-title">
+            <span class="fi-bin-icon">🗑</span>
+            <?php $cnt = count($entries); ?>
+            <?= sprintf($cnt === 1 ? ($L['bin_n_files'] ?? '%d file in the bin') : ($L['bin_n_files_pl'] ?? '%d files in the bin'), $cnt) ?>
+            <?php if ($totalSize > 0): ?>
+            <span class="fi-bin-size-chip">💾 <?= System::getReadableSize($totalSize) ?></span>
+            <?php endif; ?>
+        </div>
+        <?php if ([] !== $entries): ?>
+        <form method="post" action="<?= htmlspecialchars($binUrl) ?>" style="margin:0" data-turbo="false"
+              onsubmit="return confirm('<?= htmlspecialchars($L['bin_empty_confirm'] ?? 'Permanently delete ALL files in the bin? This cannot be undone.', ENT_QUOTES) ?>');">
+            <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+            <button type="submit" name="fi_action" value="fi_bin_empty" class="fi-btn2 fi-btn2--danger">
+                <?= $L['bin_btn_empty'] ?? '🗑 Empty bin' ?>
+            </button>
+        </form>
+        <?php endif; ?>
+    </div>
+
+    <div class="fi-alert fi-alert--info" style="margin-bottom:16px;">
+        <span class="fi-alert-icon" aria-hidden="true">ℹ</span>
+        <div><?= $L['bin_intro'] ?? 'Deleted files are kept here until you remove them. Restoring a file returns it to its original location and reinstates its file-manager record, so existing references keep working.' ?></div>
+    </div>
+
+    <?php if ([] === $entries): ?>
+    <div class="fi-empty">
+        <div class="fi-empty-icon">🗑</div>
+        <div class="fi-empty-title"><?= $L['bin_empty_title'] ?? 'The bin is empty' ?></div>
+        <p class="fi-empty-sub"><?= $L['bin_empty_msg'] ?? 'Files you delete with the cleanup tools will appear here and can be restored.' ?></p>
+    </div>
+    <?php else: ?>
+
+    <form method="post" action="<?= htmlspecialchars($binUrl) ?>" id="fi-bin-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+
+        <div class="fi-bin-toolbar">
+            <label class="fi-bin-selall">
+                <input type="checkbox" id="fi-bin-selall"> <?= $L['bin_select_all'] ?? 'Select all' ?>
+            </label>
+            <span class="fi-bin-toolbar-spacer"></span>
+            <button type="submit" name="fi_action" value="fi_restore" class="fi-btn2 fi-btn2--restore">
+                <?= $L['bin_btn_restore_sel'] ?? '↩ Restore selected' ?>
+            </button>
+            <button type="submit" name="fi_action" value="fi_bin_delete" class="fi-btn2 fi-btn2--danger"
+                    onclick="return confirm('<?= htmlspecialchars($L['bin_delete_confirm'] ?? 'Permanently delete the selected files? This cannot be undone.', ENT_QUOTES) ?>');">
+                <?= $L['bin_btn_delete_sel'] ?? '🗑 Delete selected' ?>
+            </button>
+        </div>
+
+        <div class="fi-bin-list">
+            <?php foreach ($entries as $entry): ?>
+            <?php
+            $statusCls = match ($entry->originalStatus) {
+                'REFERENCED'          => 'fi-status-dot--ok',
+                'UNCERTAIN'           => 'fi-status-dot--warn',
+                default               => 'fi-status-dot--danger',
+            };
+            $statusLbl = match ($entry->originalStatus) {
+                'REFERENCED'          => $L['bin_status_referenced'] ?? 'was referenced',
+                'UNCERTAIN'           => $L['bin_status_uncertain'] ?? 'uncertain',
+                'NO_REFERENCES_FOUND' => $L['bin_status_unreferenced'] ?? 'no references',
+                default               => $entry->originalStatus,
+            };
+            ?>
+            <div class="fi-bin-card">
+                <input class="fi-bin-check" type="checkbox" name="fi_bin_ids[]" value="<?= (int) $entry->id ?>"
+                       aria-label="<?= htmlspecialchars(sprintf($L['bin_select_file'] ?? 'Select %s', $entry->name)) ?>">
+
+                <div class="fi-bin-main">
+                    <div class="fi-bin-name"><?= htmlspecialchars($entry->name) ?></div>
+                    <div class="fi-bin-path"><?= htmlspecialchars($entry->path) ?></div>
+                    <div class="fi-bin-meta">
+                        <span><span class="fi-status-dot <?= $statusCls ?>"></span><?= htmlspecialchars($statusLbl) ?></span>
+                        <span>💾 <?= System::getReadableSize($entry->size) ?></span>
+                        <?php if ($entry->deletedAt > 0): ?>
+                        <span>🕐 <?= Date::parse(Config::get('datimFormat'), $entry->deletedAt) ?></span>
+                        <?php endif; ?>
+                        <?php if ('' !== $entry->operator && 'system' !== $entry->operator): ?>
+                        <span>👤 <?= htmlspecialchars($entry->operator) ?></span>
+                        <?php endif; ?>
+                        <?php if (!$entry->bytesPresent): ?>
+                        <span class="fi-bin-warn">⚠ <?= $L['bin_bytes_missing'] ?? 'file data missing' ?></span>
+                        <?php endif; ?>
+                    </div>
+                </div>
+
+                <div class="fi-bin-actions">
+                    <button type="submit" name="fi_action" value="fi_restore" class="fi-btn2 fi-btn2--restore"
+                            onclick="fiBinOnly(<?= (int) $entry->id ?>)" <?= $entry->bytesPresent ? '' : 'disabled' ?>>
+                        <?= $L['bin_btn_restore'] ?? '↩ Restore' ?>
+                    </button>
+                    <button type="submit" name="fi_action" value="fi_bin_delete" class="fi-btn2 fi-btn2--danger"
+                            onclick="if(!confirm('<?= htmlspecialchars($L['bin_delete_one_confirm'] ?? 'Permanently delete this file? This cannot be undone.', ENT_QUOTES) ?>')){return false;} fiBinOnly(<?= (int) $entry->id ?>);">
+                        <?= $L['bin_btn_delete'] ?? '🗑 Delete' ?>
+                    </button>
+                </div>
+            </div>
+            <?php endforeach; ?>
+        </div>
+    </form>
+
+    <script>
+    (function () {
+        var form   = document.getElementById('fi-bin-form');
+        if (!form) { return; }
+        var selAll = document.getElementById('fi-bin-selall');
+        var boxes  = Array.prototype.slice.call(form.querySelectorAll('input[name="fi_bin_ids[]"]'));
+
+        if (selAll) {
+            selAll.addEventListener('change', function () {
+                boxes.forEach(function (b) { b.checked = selAll.checked; });
+            });
+        }
+
+        // Used by per-row Restore/Delete buttons: restrict the submission to a single id.
+        window.fiBinOnly = function (id) {
+            boxes.forEach(function (b) { b.checked = (parseInt(b.value, 10) === id); });
+            return true;
+        };
+    })();
+    </script>
+
+    <?php endif; ?>
+
+</div>

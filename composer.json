@@ -1,0 +1,68 @@
+{
+    "name": "vtinnovations/file-inspector",
+    "type": "contao-bundle",
+    "license": "LGPL-3.0-or-later",
+    "description": "File cleanup and management utility.",
+    "homepage": "https://www.v-t.one",
+    "keywords": [
+        "contao",
+        "files",
+        "cleanup",
+        "maintenance",
+        "dbafs",
+        "ui",
+        "ux"
+    ],
+    "version": "1.0.0",
+    "authors": [
+        {
+            "name": "V&T Innovations Team"
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "ext-curl": "*",
+        "ext-pdo": "*",
+        "ext-sodium": "*",
+        "contao/core-bundle": "^5.3",
+        "doctrine/dbal": "^3.6 || ^4.0",
+        "matthiasmullie/minify": "^1.3",
+        "symfony/config": "^6.4 || ^7.0",
+        "symfony/dependency-injection": "^6.4 || ^7.0",
+        "symfony/event-dispatcher": "^6.4 || ^7.0",
+        "symfony/finder": "^6.4 || ^7.0",
+        "symfony/http-client": "^6.4 || ^7.0",
+        "symfony/http-foundation": "^6.4 || ^7.0",
+        "symfony/http-kernel": "^6.4 || ^7.0",
+        "symfony/routing": "^6.4 || ^7.0"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^10.5 || ^11.0"
+    },
+    "conflict": {
+        "contao/manager-plugin": "<2.0 || >=3.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Vtinnovations\\FileInspector\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Vtinnovations\\FileInspector\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "contao-manager-plugin": "Vtinnovations\\FileInspector\\ContaoManager\\Plugin"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "allow-plugins": {
+            "contao-components/installer": true,
+            "contao/manager-plugin": true
+        }
+    },
+    "archive": {
+        "exclude": [".idea", ".vscode", "*.zip"]
+    }
+}

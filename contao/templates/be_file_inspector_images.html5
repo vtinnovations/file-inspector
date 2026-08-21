@@ -1,0 +1,434 @@
+<?php
+
+/*
+ * File Inspector
+ *
+ * Package: vtinnovations/file-inspector
+ * Copyright: V&T Innovations Team
+ * Licence: LGPL-3.0-or-later
+ * Website: https://www.v-t.one
+ */
+
+use Contao\Config;
+use Contao\Date;
+use Contao\System;
+use Vtinnovations\FileInspector\Dto\ConvertibleImage;
+
+System::loadLanguageFile('be_file_inspector');
+$L = $GLOBALS['TL_LANG']['FI'] ?? [];
+
+/** @var list<ConvertibleImage> $files */
+$files     = $this->files ?? [];
+$moduleUrl = $this->moduleUrl ?? '';
+$imagesUrl = $this->imagesUrl ?? ($moduleUrl . '&view=images');
+$csrfToken = $this->csrfToken ?? '';
+
+// Every distinct folder that contains at least one listed file, for the folder filter dropdown.
+$folders = [];
+foreach ($files as $file) {
+    $folders[\dirname($file->relativePath)] = true;
+}
+$folders = array_keys($folders);
+sort($folders);
+
+$webpSupported      = (bool) ($this->webpSupported ?? false);
+$avifSupported      = (bool) ($this->avifSupported ?? false);
+$svgSourceSupported = (bool) ($this->svgSourceSupported ?? false);
+
+// Reason text for a disabled pill/row comes entirely from the language file, keyed by why it's
+// disabled — never authored in the service layer, so it's translated like everything else here.
+$webpReason      = $webpSupported ? null : ($L['images_reason_webp'] ?? 'Requires GD or Imagick built with WebP support, not available on this server.');
+$avifReason      = $avifSupported ? null : ($L['images_reason_avif'] ?? 'Requires GD or Imagick built with AVIF support, not available on this server.');
+$svgSourceReason = $svgSourceSupported ? null : ($L['images_reason_svg_source'] ?? 'Requires the Imagick extension with SVG support, not available on this server.');
+
+$activeNav   = $this->activeNav   ?? 'images';
+$usageUrl    = $this->usageUrl    ?? ($moduleUrl . '&view=usage');
+$minifyUrl   = $this->minifyUrl   ?? ($moduleUrl . '&view=minify');
+$historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
+$settingsUrl = $this->settingsUrl ?? ($moduleUrl . '&view=settings');
+$licenseUrl  = $this->licenseUrl  ?? '';
+$binCount    = (int) ($this->binCount ?? 0);
+$binLabel    = ($L['nav_bin'] ?? '🗑 Bin')
+    . ($binCount > 0 ? ' <span class="fi-nav-badge">' . $binCount . '</span>' : '');
+$navLinks    = [
+    'module'   => [$moduleUrl,   $L['nav_module']   ?? '🔍 File Inspector'],
+    'usage'    => [$usageUrl,    $L['nav_usage']    ?? '🔎 Usage Explorer'],
+    'minify'   => [$minifyUrl,   $L['nav_minify']   ?? '🗜 Minify'],
+    'images'   => [$imagesUrl,   $L['nav_images']   ?? '🖼 Optimize Images'],
+    'history'  => [$historyUrl,  $L['nav_history']  ?? '🕐 History'],
+    'bin'      => [$this->binUrl ?? ($moduleUrl . '&view=bin'), $binLabel],
+    'settings' => [$settingsUrl, $L['nav_settings'] ?? '⚙ Ignore Rules'],
+    'license'  => [$licenseUrl,  $L['nav_license']  ?? '🔑 Licence'],
+];
+
+/** Format label via the shared ev_type_* keys — never the raw extension string. */
+$formatLabel = static fn (string $format): string => $L['ev_type_' . $format] ?? strtoupper($format);
+?>
+<?php $this->insert('be_file_inspector_styles'); ?>
+<style>
+@keyframes uffFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:none; } }
+@keyframes uffFadeIn { from { opacity:0; } to { opacity:1; } }
+
+.fi-wrap { font-family: inherit; color: var(--fi-text); max-width: 1080px; margin: 0 auto; }
+h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
+
+.fi-images-intro {
+    font-size: 0.9em; color: var(--fi-text-muted); line-height: 1.6; margin: 0 0 18px; max-width: 760px;
+    animation: uffFadeIn 0.35s ease;
+}
+
+.fi-empty { display: flex; flex-direction: column; align-items: center; padding: 60px 24px; text-align: center; animation: uffFadeUp 0.5s ease; }
+.fi-empty-icon { font-size: 3.5em; margin-bottom: 14px; }
+.fi-empty-title { font-size: 1.1em; font-weight: 600; margin-bottom: 6px; }
+.fi-empty-sub { font-size: 0.9em; color: var(--fi-text-muted); max-width: 380px; line-height: 1.6; }
+
+.fi-images-toolbar {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 10px 14px; margin-bottom: 14px; position: sticky; top: 0; z-index: 2;
+    background: var(--fi-surface); border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius); box-shadow: var(--fi-shadow-sm); font-size: 0.86em;
+}
+.fi-images-actiongroup { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fi-images-filterrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.fi-images-search {
+    flex: 1 1 220px; min-width: 160px; padding: 6px 10px; font-size: 0.95em;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); color: var(--fi-text); box-sizing: border-box;
+}
+.fi-images-search:focus { outline: none; border-color: var(--fi-accent); }
+.fi-images-folder {
+    padding: 6px 10px; font-size: 0.95em; max-width: 260px;
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius-sm);
+    background: var(--fi-surface-2); color: var(--fi-text);
+}
+.fi-images-selall { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.fi-images-selinfo { color: var(--fi-text-muted); }
+.fi-images-selinfo.has-selection { color: var(--fi-text); font-weight: 600; }
+.fi-images-toolbar-spacer { margin-left: auto; }
+.fi-images-target-label { font-weight: 600; color: var(--fi-text-muted); }
+.fi-images-nomatch { padding: 30px; text-align: center; color: var(--fi-text-muted); }
+
+.fi-format-pill {
+    display: inline-flex; align-items: center; padding: 5px 12px; cursor: pointer;
+    border-radius: 100px; font-size: 0.82em; font-weight: 700;
+    border: 1px solid var(--fi-border); background: var(--fi-surface-2); color: var(--fi-text);
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+}
+.fi-format-pill:hover:not(:disabled) { border-color: var(--fi-accent); }
+.fi-format-pill.is-active { background: var(--fi-accent); border-color: var(--fi-accent); color: #fff; }
+.fi-format-pill:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.fi-btn2 {
+    display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; cursor: pointer;
+    border-radius: var(--fi-radius-sm); font-size: 0.85em; font-weight: 600;
+    border: 1px solid var(--fi-accent); background: var(--fi-accent); color: #fff;
+    transition: background var(--fi-transition), color var(--fi-transition), border-color var(--fi-transition);
+    text-decoration: none;
+}
+.fi-btn2:hover:not(:disabled) { background: var(--fi-accent-h); }
+.fi-btn2:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.fi-images-list { display: flex; flex-direction: column; gap: 8px; }
+.fi-images-card {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px;
+    padding: 12px 14px; background: var(--fi-surface);
+    border: 1px solid var(--fi-border); border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-sm); transition: box-shadow var(--fi-transition), border-color var(--fi-transition), opacity var(--fi-transition);
+}
+.fi-images-card:hover { box-shadow: var(--fi-shadow); border-color: rgba(59,130,246,0.3); }
+.fi-images-card.is-disabled { opacity: 0.55; }
+.fi-images-check { flex-shrink: 0; }
+.fi-images-main { flex: 1 1 260px; min-width: 0; }
+.fi-images-path { font-weight: 600; font-size: 0.92em; word-break: break-all; font-family: ui-monospace, monospace; }
+.fi-images-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; font-size: 0.78em; color: var(--fi-text-muted); margin-top: 3px; }
+.fi-images-ext {
+    display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 100px;
+    font-size: 0.72em; font-weight: 700; text-transform: uppercase;
+    background: var(--fi-surface-2); color: var(--fi-text-muted); border: 1px solid var(--fi-border);
+}
+.fi-images-reason { font-size: 0.78em; color: var(--fi-text-faint); font-style: italic; }
+
+@media (max-width: 640px) {
+    .fi-images-toolbar-spacer { display: none; }
+}
+</style>
+
+<div id="tl_buttons">
+    <div class="fi-modnav">
+        <?php foreach ($navLinks as $key => [$href, $label]): ?>
+        <a href="<?= htmlspecialchars($href) ?>" class="fi-header-link<?= $activeNav === $key ? ' is-active' : '' ?>"<?= $activeNav === $key ? ' aria-current="page"' : '' ?>><?= $label ?></a>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+<?php $this->insert('be_file_inspector_messages'); ?>
+
+<h2 class="sub_headline"><?= $L['images_page_title'] ?? 'Optimize Images' ?></h2>
+
+<div class="fi-wrap">
+
+    <p class="fi-images-intro">
+        <?= $L['images_intro'] ?? 'Every image file in your upload directory. Selected files are converted to a new file in your chosen format at the same location — the original is never modified, replaced, or deleted.' ?>
+    </p>
+
+    <?php if ([] === $files): ?>
+    <div class="fi-empty">
+        <div class="fi-empty-icon">🖼</div>
+        <div class="fi-empty-title"><?= $L['images_empty_title'] ?? 'No image files found' ?></div>
+        <p class="fi-empty-sub"><?= $L['images_empty_sub'] ?? 'Nothing to convert yet — upload some image files first.' ?></p>
+    </div>
+    <?php else: ?>
+
+    <form method="post" action="<?= htmlspecialchars($imagesUrl) ?>" id="fi-images-form" data-turbo="false">
+        <input type="hidden" name="REQUEST_TOKEN" value="<?= htmlspecialchars($csrfToken) ?>">
+        <input type="hidden" name="fi_target_format" id="fi-target-format" value="">
+
+        <div class="fi-images-toolbar">
+            <div class="fi-images-filterrow">
+                <input type="text" id="fi-images-search" class="fi-images-search"
+                       placeholder="<?= htmlspecialchars($L['images_search_placeholder'] ?? 'Search by file name or path…') ?>">
+                <select id="fi-images-folder" class="fi-images-folder">
+                    <option value=""><?= htmlspecialchars($L['images_folder_all'] ?? 'All folders') ?></option>
+                    <?php foreach ($folders as $folder): ?>
+                    <option value="<?= htmlspecialchars($folder) ?>"><?= htmlspecialchars($folder) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="fi-images-actiongroup" data-action-group="convert">
+                <label class="fi-images-selall">
+                    <input type="checkbox" id="fi-images-selall"> <?= $L['images_select_all'] ?? 'Select all' ?>
+                </label>
+                <span id="fi-images-selinfo" class="fi-images-selinfo"><?= $L['images_nothing_selected'] ?? 'Nothing selected' ?></span>
+                <span class="fi-images-toolbar-spacer"></span>
+                <span class="fi-images-target-label"><?= $L['images_target_label'] ?? 'Convert to:' ?></span>
+                <?php foreach (['webp' => $webpSupported, 'avif' => $avifSupported, 'ico' => true] as $format => $supported): ?>
+                <?php $reason = 'webp' === $format ? $webpReason : ('avif' === $format ? $avifReason : null); ?>
+                <button type="button" class="fi-format-pill" data-format="<?= $format ?>"
+                        <?= $supported ? '' : 'disabled title="' . htmlspecialchars((string) $reason) . '"' ?>>
+                    <?= htmlspecialchars($L['images_target_' . $format] ?? strtoupper($format)) ?>
+                </button>
+                <?php endforeach; ?>
+                <button type="submit" name="fi_action" value="fi_convert_image" class="fi-btn2" id="fi-images-submit" disabled>
+                    <?= $L['images_btn_submit'] ?? '🖼 Convert selected files' ?>
+                </button>
+            </div>
+            <!-- Future: a second .fi-images-actiongroup[data-action-group="resize"] slots in here,
+                 reusing the same row selection below without any change to it. -->
+        </div>
+
+        <p id="fi-images-nomatch" class="fi-images-nomatch" hidden><?= $L['images_no_matches'] ?? 'No files match your search/filter.' ?></p>
+
+        <div class="fi-images-list">
+            <?php foreach ($files as $file): ?>
+            <?php
+            $isSvgDisabled = 'svg' === $file->extension && !$svgSourceSupported;
+            $existingCsv   = implode(',', $file->existingTargets);
+            ?>
+            <div class="fi-images-card<?= $isSvgDisabled ? ' is-disabled' : '' ?>">
+                <input class="fi-images-check" type="checkbox" name="fi_images_sel[]" value="<?= htmlspecialchars($file->relativePath) ?>"
+                       data-ext="<?= htmlspecialchars($file->extension) ?>"
+                       data-existing="<?= htmlspecialchars($existingCsv) ?>"
+                       data-size="<?= $file->size ?>"
+                       <?= $isSvgDisabled ? 'disabled' : '' ?>
+                       aria-label="<?= htmlspecialchars(sprintf($L['images_select_file'] ?? 'Select %s', $file->relativePath)) ?>">
+
+                <div class="fi-images-main">
+                    <div class="fi-images-path"><?= htmlspecialchars($file->relativePath) ?></div>
+                    <div class="fi-images-meta">
+                        <span class="fi-images-ext"><?= htmlspecialchars($formatLabel($file->extension)) ?></span>
+                        <span>💾 <?= System::getReadableSize($file->size) ?></span>
+                        <?php if (null !== $file->width && null !== $file->height): ?>
+                        <span>📐 <?= sprintf($L['images_dimensions'] ?? '%d × %d px', $file->width, $file->height) ?></span>
+                        <?php endif; ?>
+                        <span>🕐 <?= Date::parse(Config::get('datimFormat'), $file->modifiedAt->getTimestamp()) ?></span>
+                        <?php if ($isSvgDisabled): ?>
+                        <span class="fi-images-reason"><?= htmlspecialchars($svgSourceReason ?? '') ?></span>
+                        <?php else: ?>
+                        <span class="fi-images-reason" data-role="format-reason" hidden></span>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+            <?php endforeach; ?>
+        </div>
+    </form>
+
+    <script>
+    (function () {
+        var form = document.getElementById('fi-images-form');
+        if (!form) { return; }
+
+        var boxes         = Array.prototype.slice.call(form.querySelectorAll('input[name="fi_images_sel[]"]'));
+        var selAll        = document.getElementById('fi-images-selall');
+        var selInfo       = document.getElementById('fi-images-selinfo');
+        var submitBtn     = document.getElementById('fi-images-submit');
+        var targetInput   = document.getElementById('fi-target-format');
+        var pills         = Array.prototype.slice.call(form.querySelectorAll('.fi-format-pill'));
+        var searchInput   = document.getElementById('fi-images-search');
+        var folderSelect  = document.getElementById('fi-images-folder');
+        var noMatch       = document.getElementById('fi-images-nomatch');
+        var list          = document.querySelector('.fi-images-list');
+        var selectedFormat = '';
+
+        function fmtBytes(b) {
+            if (b < 1024)       return b + ' B';
+            if (b < 1048576)    return (b / 1024).toFixed(1) + ' KB';
+            if (b < 1073741824) return (b / 1048576).toFixed(1) + ' MB';
+            return (b / 1073741824).toFixed(2) + ' GB';
+        }
+
+        var reasonSameFormatTpl = <?= json_encode($L['images_reason_same_format'] ?? 'Already a %s file — pick a different target format.') ?>;
+        var reasonCollisionTpl  = <?= json_encode($L['images_reason_collision'] ?? '%s already exists — delete it first to reconvert.') ?>;
+
+        /* Mirrors ImageOptimizationService::targetPathFor(): same directory, same basename, new
+           extension — so the reason text can name the exact file that's blocking a row. */
+        function targetPathFor(path, format) {
+            var slash = path.lastIndexOf('/');
+            var dot   = path.lastIndexOf('.');
+            var base  = dot > slash ? path.substring(0, dot) : path;
+            return base + '.' + format;
+        }
+
+        /* null when the row is fine for the currently selected format, otherwise the reason text to
+           show — same-format (converting X to X) is impossible by construction, a collision means a
+           file already sits at the target path and is never auto-overwritten (see class docblock). */
+        function formatConstraintReason(box) {
+            if (!selectedFormat) { return null; }
+
+            if (box.dataset.ext === selectedFormat) {
+                return reasonSameFormatTpl.replace('%s', selectedFormat.toUpperCase());
+            }
+
+            var existing = (box.dataset.existing || '').split(',');
+
+            if (existing.indexOf(selectedFormat) !== -1) {
+                return reasonCollisionTpl.replace('%s', targetPathFor(box.value, selectedFormat));
+            }
+
+            return null;
+        }
+
+        /* Everything up to (not including) the final "/" — matches how the folder dropdown is
+           built server-side from dirname($file->relativePath). */
+        function folderOf(path) {
+            var idx = path.lastIndexOf('/');
+            return idx === -1 ? '' : path.substring(0, idx);
+        }
+
+        function isVisible(box) {
+            var card = box.closest('.fi-images-card');
+            return !!card && card.style.display !== 'none';
+        }
+
+        /* Folder filtering is recursive: picking "files/products" also matches
+           "files/products/2024" and anything nested further. */
+        function matchesFolder(path, folder) {
+            if ('' === folder) { return true; }
+            var dir = folderOf(path);
+            return dir === folder || 0 === dir.indexOf(folder + '/');
+        }
+
+        function applyFilters() {
+            var term       = (searchInput && searchInput.value || '').trim().toLowerCase();
+            var folder     = folderSelect ? folderSelect.value : '';
+            var anyVisible = false;
+
+            boxes.forEach(function (box) {
+                var path    = box.value;
+                var matches = (term === '' || path.toLowerCase().indexOf(term) !== -1) && matchesFolder(path, folder);
+                var card    = box.closest('.fi-images-card');
+
+                if (card) { card.style.display = matches ? '' : 'none'; }
+                if (matches) { anyVisible = true; }
+            });
+
+            if (noMatch) { noMatch.hidden = anyVisible; }
+            if (list) { list.style.display = anyVisible ? '' : 'none'; }
+
+            updateState();
+        }
+
+        function applyFormatConstraints() {
+            boxes.forEach(function (box) {
+                var wasNativelyDisabled = box.hasAttribute('data-native-disabled')
+                    ? box.dataset.nativeDisabled === '1'
+                    : box.disabled;
+                box.dataset.nativeDisabled = wasNativelyDisabled ? '1' : '0';
+
+                // A natively-disabled row (SVG source without Imagick support) already carries its
+                // own reason and greyed-out styling from the server; format selection never touches it.
+                if (wasNativelyDisabled) { return; }
+
+                var card   = box.closest('.fi-images-card');
+                var reason = formatConstraintReason(box);
+                var span   = card ? card.querySelector('[data-role="format-reason"]') : null;
+
+                box.disabled = null !== reason;
+                box.title    = reason || '';
+                if (null !== reason) { box.checked = false; }
+
+                if (card) { card.classList.toggle('is-disabled', null !== reason); }
+                if (span) {
+                    span.hidden = null === reason;
+                    span.textContent = reason || '';
+                }
+            });
+        }
+
+        function updateState() {
+            var n = 0, bytes = 0;
+            boxes.forEach(function (b) {
+                if (b.checked) { n++; bytes += parseInt(b.dataset.size || '0', 10); }
+            });
+
+            if (selInfo) {
+                selInfo.textContent = n === 0
+                    ? (<?= json_encode($L['images_nothing_selected'] ?? 'Nothing selected') ?>)
+                    : n + ' ' + (n !== 1 ? (<?= json_encode($L['images_files_plural'] ?? 'files selected') ?>) : (<?= json_encode($L['images_file_singular'] ?? 'file selected') ?>)) + ' — ' + fmtBytes(bytes);
+                selInfo.classList.toggle('has-selection', n > 0);
+            }
+
+            if (submitBtn) { submitBtn.disabled = n === 0 || !selectedFormat; }
+
+            if (selAll) {
+                var selectable        = boxes.filter(function (b) { return !b.disabled && isVisible(b); });
+                var selectableChecked = selectable.filter(function (b) { return b.checked; }).length;
+
+                if (0 === selectable.length || 0 === selectableChecked) { selAll.checked = false; selAll.indeterminate = false; }
+                else if (selectableChecked === selectable.length) { selAll.checked = true; selAll.indeterminate = false; }
+                else { selAll.checked = false; selAll.indeterminate = true; }
+            }
+        }
+
+        pills.forEach(function (pill) {
+            pill.addEventListener('click', function () {
+                if (pill.disabled) { return; }
+                selectedFormat = pill.dataset.format;
+                targetInput.value = selectedFormat;
+                pills.forEach(function (p) { p.classList.toggle('is-active', p === pill); });
+                applyFormatConstraints();
+                updateState();
+            });
+        });
+
+        if (selAll) {
+            // "Select all" only ever touches what's currently visible and enabled — a selection
+            // made under a different search/folder filter or target format is left exactly as it was.
+            selAll.addEventListener('change', function () {
+                boxes.forEach(function (b) { if (!b.disabled && isVisible(b)) { b.checked = selAll.checked; } });
+                updateState();
+            });
+        }
+
+        if (searchInput) { searchInput.addEventListener('input', applyFilters); }
+        if (folderSelect) { folderSelect.addEventListener('change', applyFilters); }
+
+        boxes.forEach(function (b) { b.addEventListener('change', updateState); });
+
+        applyFilters();
+    })();
+    </script>
+
+    <?php endif; ?>
+
+</div>
