@@ -152,6 +152,7 @@ PHP request timeout (see §7).
 | `ContaoManager` | `Plugin` — registers the bundle and its routes with the Contao Manager |
 | `DependencyInjection` | `FileInspectorExtension` — loads `services.yaml` |
 | `EventListener` | Renders the licence section under Contao → Settings and handles its actions |
+| `Cron` | `EditionUpkeepCron` — the hourly Contao cron job that re-checks the licence when its own signed deadline says it is due |
 | `Runner` | Orchestrates one full *synchronous* scan (Normal or Deep); returns a `ScanReport` |
 | `Job` | The *asynchronous* equivalent — `ScanJob` (state), `ScanJobStore` (file persistence + lock), `ScanJobRunner` (one batch per tick) |
 | `Collector` | Yields `FileReference` objects (UUID + evidence) from one reference source |
@@ -172,14 +173,24 @@ Two scan modes are available, selectable by the operator before each scan
 
 ### `ScanMode::Normal` (`normal`)
 
-Collects UUID references exclusively from the database:
+Collects references from the database and from the project's templates:
 
 1. **DCA file-picker fields** — every `tl_*` table column with `inputType: fileTree` or
-   `eval.files` / `eval.filesOnly`.
+   `eval.files` / `eval.filesOnly` (UUID values).
 2. **HTML/text content columns** — patterns for Contao insert tags, HTML attributes
-   (`src`/`href`/`data-*`), CSS `url()` calls, and bare upload paths.
+   (`src`/`href`/`data-*`), CSS `url()` calls, and bare upload paths. Extracted paths are
+   decoded (HTML entities, percent-escapes such as `%20` or `%C3%BC`) before they are
+   matched, and quoted values may contain literal spaces.
+3. **Paths in any other database column** — plain text fields, serialized and JSON
+   values, file-picker columns holding a path instead of a UUID, and columns without a
+   DCA. Log, history and session tables are skipped.
+4. **Templates and project code** — hardcoded upload paths in `templates/`, `contao/`,
+   `src/` and `config/` (`vendor/` is Deep-only).
 
-No source-file traversal. Single-pass, memory proportional to the evidence map and the
+References to folders are expanded to the files inside them, and CSS files that are
+referenced pull in their `@import`/`url()` dependencies (§10).
+
+No traversal of other source files. Single-pass, memory proportional to the evidence map and the
 DBAFS row count. Available on every licence tier, including free.
 
 ### `ScanMode::Deep` (`deep`)
@@ -226,8 +237,10 @@ into an array — each item is classified and discarded within the same loop ite
 |---|---|---|
 | `DcaFileReferenceCollector` | `fi.collector.normal` | DCA `fileTree` / file-picker columns in every `tl_*` table |
 | `ContentFileReferenceCollector` | `fi.collector.normal` | HTML/text database columns (insert tags, HTML attributes, CSS `url()`, bare paths) |
+| `DatabasePathReferenceCollector` | `fi.collector.normal` | Upload paths in every other string column of every table (whole-value paths, serialized/JSON values unpacked); evidence type `db_path` |
+| `TemplateFileReferenceCollector` | `fi.collector.normal` | Hardcoded upload paths in `templates/`, `contao/`, `src/` and `config/` |
 
-Both collectors — like every other collector in the bundle — de-duplicate evidence by
+All collectors — like every other collector in the bundle — de-duplicate evidence by
 its signature (table, column, record ID, match type), so the same location is never
 counted twice even if two pattern families happen to match it.
 
@@ -304,8 +317,10 @@ require a valid Contao CSRF token.
 ### Concurrency guard
 
 A lock file prevents two scans from running at once; a second `start` request is
-rejected while the lock exists and is not stale. A lock is considered stale after 30
-minutes and released automatically. Job files are cleaned up automatically after 2
+rejected while the lock exists and is not stale. Every completed tick refreshes the lock,
+so a long scan keeps it; a lock untouched for 30 minutes (an abandoned scan, e.g. a
+closed tab) is considered stale and released automatically. Delete and restore jobs use
+their own locks with the same rule. Job files are cleaned up automatically after 2
 hours.
 
 ### Job serialisation
@@ -373,22 +388,31 @@ bundles have already inlined their imports). A breadth-first search starting fro
 already-referenced CSS/SCSS/Less file marks every transitively reachable dependency as
 referenced.
 
+A stylesheet that nothing references but that loads upload-directory assets could still
+be loaded in a way no collector sees (for example from a bundle). It is therefore neither
+treated as used nor as unused: it and every asset reachable *only* through it are
+classified `UNCERTAIN` (reason types `unreferenced_stylesheet` and
+`via_unreferenced_stylesheet`) in both scan modes, so they are reviewed before deletion.
+
 ---
 
 ## 11. Ignore Rules
 
 Configurable from the backend **Ignore Rules** page (Pro tier).
 
-**Ignored folders** — folder names relative to the upload root. A file at
-`files/archive/old.jpg` is skipped when `archive` is in the list. Default: `archive`,
+**Ignored folders** — case-insensitive folder rules. A plain name (`archive`, `old stuff`)
+skips every folder with that name at any depth: `files/archive/old.jpg` and
+`files/2024/Archive/a.jpg` are both skipped when `archive` is listed. A path
+(`Bilder/Archiv`) skips exactly that folder below the upload root. Default: `archive`,
 `backup`, `import`, `old`, `legacy`.
 
-**Ignored extensions** — extensions without a leading dot. Default: `php`, `phar`,
-`phtml`.
+**Ignored extensions** — extensions without a leading dot, case-insensitive. A dotted rule
+(`tar.gz`) is compared with that many trailing name parts. Default: `php`, `phar`, `phtml`.
 
-Both axes support exact match and glob patterns (`*`, `?`, `[…]`); regular expressions
-are not supported. Input is validated before saving (rejecting `..`, a leading `/`, null
-bytes, and disallowed characters).
+Glob patterns (`*`, `?`, `[…]`) work per folder name and per extension; regular expressions
+are not supported. Input is normalised before saving (a typed `files/` prefix, leading or
+trailing slashes and leading dots are removed) and validated (`..` segments and control
+characters are rejected; folder rules may contain spaces and non-ASCII letters).
 
 Ignored files are excluded from every scan mode and every result set entirely — they are
 never even recorded as a result.
@@ -403,6 +427,12 @@ Every path submitted through the interface is validated before any filesystem ch
 (containment within the upload directory, rejection of traversal and symbolic links,
 type checking, a fixed maximum number of files per operation). These checks are repeated
 immediately before each individual delete operation.
+
+The status the browser sends is never trusted on its own: just before deleting, every
+delete path (direct delete, Export & Delete confirmation and the asynchronous delete job)
+re-collects the current references with the Normal-scan collectors. A selected file that
+is referenced *now* — because the results page is stale, or the file was put into use
+after the scan — is kept, and the operator is told where it is used.
 
 ### Direct delete
 
@@ -437,7 +467,10 @@ path. A faithful restore reinstates the exact same UUID and metadata, so every c
 element, gallery, or download that referenced the file keeps working.
 
 **Restore and conflicts.** If a file already occupies the original path, restore offers
-a **Replace** / **Skip** choice per file (with an "apply to all" option). Restore is
+a **Replace** / **Skip** choice per file (with an "apply to all" option). **Replace** never
+destroys the file it overwrites: that file, with its file-manager row, is moved into the
+Recycle Bin first (marked "replaced by a restore"), and is put back in place if the restore
+then fails. Restore is
 deliberately **not** gated behind the Pro licence — users must always be able to recover
 their own files.
 
@@ -476,7 +509,8 @@ Two independent limits apply simultaneously:
 
 1. **Hard cap** — a maximum of 50 stored scans; the oldest are pruned first.
 2. **Age policy** — an operator-configurable maximum age in days (Pro tier, configurable
-   from the History page); disabled when no value is set.
+   from the History page); enabled with 30 days on a fresh install, and can be switched off
+   there.
 
 The most recently saved scan is never removed by either policy, so history can never go
 completely empty after a long gap between scans.
@@ -493,7 +527,10 @@ Only whitespace and comment-level minification is performed (via
 `matthiasmullie/minify`), never variable renaming or other transforms that could change
 behaviour. Before each overwrite, a backup copy of the original file is created, so a bad
 minification can be manually rolled back. A file the minifier cannot shrink is left
-untouched and counted as skipped.
+untouched and counted as skipped. Since the minifier does not parse its input, a
+conservative structural check runs first (balanced brackets; strings, comments, template
+literals and regex literals skipped). A file that looks broken is not minified, and the
+operator is told which file and on which line.
 
 Writing happens via a temporary file followed by an atomic rename, so an interruption
 mid-write never leaves a half-written file behind. After each successful minification,

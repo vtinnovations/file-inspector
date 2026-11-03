@@ -46,6 +46,9 @@ $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_expired']    = 'Licence expired
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_domain']     = 'Licence is not bound to a domain configured here';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_no_domain']  = 'No domain is configured for this installation';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_no_anchors'] = 'This build cannot verify licences';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_withdrawn'] = 'Licence withdrawn from this installation';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_lease']     = 'Licence must be re-checked — choose "Update Licence"';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_moved_to']        = 'Now authorised for';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_invalid']    = 'No valid licence';
 
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_msg_paid']         = 'Pro licence active. All features are unlocked.';

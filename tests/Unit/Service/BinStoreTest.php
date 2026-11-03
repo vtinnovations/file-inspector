@@ -211,12 +211,33 @@ final class BinStoreTest extends TestCase
         [$id, $uuid] = $this->deleteToBin('files/a.jpg', 'AAA');
         $this->createFile('files/a.jpg', 'NEW');
 
-        $result = $this->bin->restore([$id], [$id => 'replace']);
+        $result = $this->bin->restore([$id], [$id => 'replace'], 'tester');
 
         self::assertSame(1, $result->restoredCount);
         self::assertStringEqualsFile($this->abs('files/a.jpg'), 'AAA');
         self::assertTrue($this->gateway->uuidExists(bin2hex($uuid)));
-        self::assertSame(0, $this->bin->count());
+
+        // The file that was replaced is not gone: it waits in the bin.
+        $entries = $this->bin->list();
+        self::assertCount(1, $entries);
+        self::assertSame('files/a.jpg', $entries[0]->path);
+        self::assertSame(BinStore::STATUS_REPLACED, $entries[0]->originalStatus);
+        self::assertSame('tester', $entries[0]->operator);
+        self::assertTrue($entries[0]->bytesPresent);
+    }
+
+    public function testAFileDisplacedByReplaceCanItselfBeRestored(): void
+    {
+        [$id] = $this->deleteToBin('files/a.jpg', 'AAA');
+        $this->createFile('files/a.jpg', 'NEW');
+        $this->bin->restore([$id], [$id => 'replace']);
+
+        $displaced = $this->bin->list()[0];
+        $result    = $this->bin->restore([$displaced->id], [$displaced->id => 'replace']);
+
+        self::assertSame(1, $result->restoredCount);
+        self::assertStringEqualsFile($this->abs('files/a.jpg'), 'NEW');
+        self::assertSame(1, $this->bin->count()); // and now "AAA" waits in the bin
     }
 
     public function testPurgeRemovesBytesAndRow(): void

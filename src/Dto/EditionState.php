@@ -39,6 +39,28 @@ final readonly class EditionState
     /** Authentic, but issued before the multi-domain fields existed: an update is required. */
     public const REFRESH_REQUIRED = 'refresh_required';
 
+    /**
+     * The vendor has signed that this installation no longer holds the record — what a domain
+     * transfer sends to the host the licence moved away from.
+     *
+     * Authentic and authoritative, not a verification failure: the packet proved itself, and what it
+     * proves is that nothing is unlocked here any more.
+     */
+    public const WITHDRAWN = 'withdrawn';
+
+    /**
+     * The record is genuine but has been overtaken by a signed withdrawal of the same licence at the
+     * same or a higher revision — which is what restoring an older `record.json` from a backup looks
+     * like from here.
+     */
+    public const SUPERSEDED = 'superseded';
+
+    /**
+     * The record's own signed re-verification deadline and its grace period have both passed, so
+     * what it says can no longer be assumed to be current.
+     */
+    public const LEASE_EXPIRED = 'lease_expired';
+
     /** This installation has no configured domain a record could be matched against. */
     public const NO_CONFIGURED_DOMAIN = 'no_configured_domain';
 
@@ -110,6 +132,27 @@ final readonly class EditionState
             $lifetime,
             $freeAvailable,
             $expiredFallback,
+        );
+    }
+
+    /**
+     * An authentic signed withdrawal: the vendor states that this host is no longer authorised.
+     *
+     * Nothing is granted, so every feature boundary closes on `valid` alone. `boundDomains` carries
+     * the set the licence authorises *now* — the domains it moved to, which is what the settings
+     * section shows an administrator looking for it — and `matchedDomain` the host it left.
+     *
+     * @param list<string> $boundDomains
+     */
+    public static function withdrawn(int $version, string $package, string $matchedDomain, array $boundDomains): self
+    {
+        return new self(
+            false,
+            self::WITHDRAWN,
+            package: $package,
+            version: $version,
+            matchedDomain: $matchedDomain,
+            boundDomains: $boundDomains,
         );
     }
 

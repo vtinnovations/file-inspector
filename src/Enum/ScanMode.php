@@ -18,19 +18,22 @@ enum ScanMode: string
     case Normal = 'normal';
     case Deep   = 'deep';
 
+    /** Uses the backend language when it is loaded; English otherwise (CLI, tests). */
     public function label(): string
     {
         return match ($this) {
-            self::Normal => 'Normal Scan',
-            self::Deep   => 'Deep Scan',
+            self::Normal => $GLOBALS['TL_LANG']['FI']['mode_normal_label'] ?? 'Normal Scan',
+            self::Deep   => $GLOBALS['TL_LANG']['FI']['mode_deep_label'] ?? 'Deep Scan',
         };
     }
 
     public function description(): string
     {
         return match ($this) {
-            self::Normal => 'Checks DCA file fields and HTML/text content only. Fast and safe for large sites.',
-            self::Deep   => 'Also scans PHP, Twig, JS, CSS and other source files for dynamic references. Slower but finds more.',
+            self::Normal => $GLOBALS['TL_LANG']['FI']['mode_normal_desc']
+                ?? 'Checks file fields, page content, templates, your own code, stylesheets and every other database field that names a file. Fast and safe for large sites.',
+            self::Deep   => $GLOBALS['TL_LANG']['FI']['mode_deep_desc']
+                ?? 'Also scans PHP, Twig, JS, CSS and other source files, including dynamic references. Slower but finds more.',
         };
     }
 }

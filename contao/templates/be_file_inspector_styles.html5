@@ -468,6 +468,8 @@ html[data-color-scheme="light"] {
 .fi-rsn-type--partial_path         { background: color-mix(in srgb, var(--fi-warn-bg) 60%, var(--fi-danger-bg)); color: var(--fi-warn-text); }
 .fi-rsn-type--dynamic_construction { background: var(--fi-danger-bg); color: var(--fi-danger-text); }
 .fi-rsn-type--ambiguous_match      { background: color-mix(in srgb, var(--fi-accent) 12%, var(--fi-surface-2)); color: var(--fi-accent-h); }
+.fi-rsn-type--unreferenced_stylesheet { background: var(--fi-warn-bg); color: var(--fi-warn-text); }
+.fi-rsn-type--via_unreferenced_stylesheet { background: var(--fi-warn-bg); color: var(--fi-warn-text); }
 .fi-rsn-loc  { font-family: var(--fi-font-mono); font-size: 0.9em; color: var(--fi-text-muted); }
 .fi-rsn-snip {
     display: block; margin-top: 4px; font-family: var(--fi-font-mono); font-size: 0.88em;

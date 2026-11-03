@@ -207,8 +207,8 @@ final class MinifyServiceTest extends TestCase
 
     public function testMinifyFilesSkipsAnAlreadyMinimalFileWithoutWritingOrBackingUp(): void
     {
-        // No whitespace/comments for the minifier to strip — the smallest possible valid statement.
-        $original = 'var a=1;';
+        // Nothing left for the minifier to strip — not even the trailing semicolon, which it drops.
+        $original = 'var a=1';
         $this->createFile('files/tiny.js', $original);
 
         $stack   = $this->paidPolicy();
@@ -247,7 +247,7 @@ final class MinifyServiceTest extends TestCase
 
     public function testASkippedAlreadyMinimalFileIsAlsoFlaggedAsMinified(): void
     {
-        $original = 'var a=1;';
+        $original = 'var a=1';
         $this->createFile('files/tiny.js', $original);
 
         $stack = $this->paidPolicy();

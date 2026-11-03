@@ -35,12 +35,13 @@ enum FileStatus: string
     case Uncertain = 'UNCERTAIN';
     case NoReferencesFound = 'NO_REFERENCES_FOUND';
 
+    /** Uses the backend language when it is loaded; English otherwise (CLI, tests). */
     public function label(): string
     {
         return match ($this) {
-            self::Referenced       => 'Referenced',
-            self::Uncertain        => 'Uncertain',
-            self::NoReferencesFound => 'No references found',
+            self::Referenced        => $GLOBALS['TL_LANG']['FI']['info_status_referenced'] ?? 'Referenced',
+            self::Uncertain         => $GLOBALS['TL_LANG']['FI']['info_status_uncertain'] ?? 'Uncertain',
+            self::NoReferencesFound => $GLOBALS['TL_LANG']['FI']['info_status_no_refs'] ?? 'No references found',
         };
     }
 

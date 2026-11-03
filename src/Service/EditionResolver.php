@@ -28,10 +28,29 @@ use Vtinnovations\FileInspector\Repository\EditionRecordStore;
  *
  * Order matters: cheap structural checks first, signature before any field is trusted, and the
  * host policy only over fields the signature already covers.
+ *
+ * Two outcomes are authentic, not one. A record that says this installation is *no longer*
+ * entitled — what a domain transfer sends the host the licence moved away from — proves itself the
+ * same way an issued one does, and is applied as an authoritative state rather than dismissed as a
+ * verification failure. The signed withdrawal it leaves behind then outranks the record itself, so
+ * restoring an older `record.json` from a backup cannot win the entitlement back.
  */
 final class EditionResolver
 {
+    /** The two authoritative states the exchange contract defines, exactly as they are signed. */
+    private const STATUS_VALID     = 'valid';
+    private const STATUS_WITHDRAWN = 'revoked';
+
+    /**
+     * How long a record is assumed current when it carries no signed refresh deadline of its own.
+     * Only decides *when to ask again*; it grants and withholds nothing.
+     */
+    private const REFRESH_INTERVAL_SECONDS = 86400;
+
     private ?EditionState $state = null;
+
+    /** @var array<string, int> memoised withdrawal revisions, by licence key */
+    private array $withdrawn = [];
 
     public function __construct(
         private readonly EditionRecordStore $store,
@@ -47,10 +66,11 @@ final class EditionResolver
         return $this->state ??= $this->evaluateStored();
     }
 
-    /** Forgets the memoised result; call after the stored record has been replaced. */
+    /** Forgets every memoised result; call after the stored state has been replaced. */
     public function reset(): void
     {
-        $this->state = null;
+        $this->state     = null;
+        $this->withdrawn = [];
     }
 
     /**
@@ -62,9 +82,80 @@ final class EditionResolver
      */
     public function authenticatedKey(): string
     {
-        $payload = $this->authenticatedPayload();
+        return $this->keyOf((string) $this->store->readRecord());
+    }
+
+    /**
+     * The licence key inside a record whose signature verifies, or '' for anything else.
+     *
+     * Public because the withdrawal notices are held per licence, and only a proven record may say
+     * which licence a set of bytes is about.
+     */
+    public function keyOf(string $raw): string
+    {
+        $payload = $this->authenticate($raw);
 
         return null === $payload ? '' : trim((string) ($payload['license_key'] ?? ''));
+    }
+
+    /**
+     * The revision of the signed withdrawal held for one licence, or 0 when there is none.
+     *
+     * Re-proven on every read rather than believed because it is on disk: a notice that does not
+     * verify, or that is about another licence, is ignored — so this floor can only ever be raised
+     * by something the vendor actually signed.
+     */
+    public function withdrawalVersion(string $licenseKey): int
+    {
+        if ('' === $licenseKey) {
+            return 0;
+        }
+
+        if (\array_key_exists($licenseKey, $this->withdrawn)) {
+            return $this->withdrawn[$licenseKey];
+        }
+
+        $raw     = $this->store->readWithdrawal($licenseKey);
+        $payload = null === $raw || $this->anchors->isEmpty() ? null : $this->authenticate($raw);
+        $version = 0;
+
+        if (null !== $payload
+            && self::STATUS_WITHDRAWN === (string) ($payload['validation_status'] ?? '')
+            && $licenseKey === trim((string) ($payload['license_key'] ?? ''))
+        ) {
+            $version = (int) ($payload['license_version'] ?? 0);
+        }
+
+        return $this->withdrawn[$licenseKey] = $version;
+    }
+
+    /**
+     * When this installation should next ask the vendor, or null when there is nothing to ask about.
+     *
+     * The deadline is the vendor's, not this installation's: the signed
+     * `license_refresh_required_at` when the record carries one, otherwise the signed time of the
+     * verification that produced it plus the ordinary interval. Both sit inside the signature, so a
+     * site owner cannot postpone a re-check by editing a file — which is precisely what using the
+     * bookkeeping timestamp beside the record for this would allow.
+     */
+    public function refreshDueAt(): ?int
+    {
+        $payload = $this->authenticatedPayload();
+
+        if (null === $payload) {
+            return null;
+        }
+
+        $required = $payload['license_refresh_required_at'] ?? null;
+
+        if (\is_int($required)) {
+            return $required;
+        }
+
+        $verifiedAt = $payload['license_verified_at'] ?? null;
+
+        // A record with no usable timestamp is overdue by definition.
+        return \is_int($verifiedAt) ? $verifiedAt + self::REFRESH_INTERVAL_SECONDS : 0;
     }
 
     /**
@@ -111,13 +202,42 @@ final class EditionResolver
         }
 
         $version = (int) ($payload['license_version'] ?? 0);
+        $status  = (string) ($payload['validation_status'] ?? '');
+        $key     = trim((string) ($payload['license_key'] ?? ''));
 
-        if ('valid' !== (string) ($payload['validation_status'] ?? '') || $version < 1) {
+        if ($version < 1 || '' === $key) {
             return EditionState::withheld(EditionState::MALFORMED, $version);
         }
 
-        if ('' === trim((string) ($payload['license_key'] ?? ''))) {
+        // Packet authenticity and entitlement outcome are two different questions, and this is where
+        // they part company. A record can be unquestionably ours and still say that this host is no
+        // longer authorised; that is an authoritative state, not a failed check.
+        if (self::STATUS_WITHDRAWN === $status) {
+            return $this->evaluateWithdrawal($payload, $version, $requestDomain);
+        }
+
+        if (self::STATUS_VALID !== $status) {
             return EditionState::withheld(EditionState::MALFORMED, $version);
+        }
+
+        // A signed withdrawal of this same licence, at this or a higher revision, outranks whatever
+        // the record claims. This is the check that makes restoring an older — genuinely valid —
+        // record from a backup pointless.
+        if ($this->withdrawalVersion($key) >= $version) {
+            return EditionState::withheld(EditionState::SUPERSEDED, $version);
+        }
+
+        // The vendor's own re-verification lease, when the record carries one. Past its grace cutoff
+        // nothing here can be assumed current any more — a licence may have been withdrawn while
+        // this installation was unreachable — so it stops rather than running on indefinitely.
+        $graceUntil = $this->leaseCutoff($payload);
+
+        if (false === $graceUntil) {
+            return EditionState::withheld(EditionState::MALFORMED, $version);
+        }
+
+        if (null !== $graceUntil && $graceUntil < time()) {
+            return EditionState::withheld(EditionState::LEASE_EXPIRED, $version);
         }
 
         // Issued before the exact-host set existed. Authentic, so it is kept as rollback material,
@@ -209,6 +329,72 @@ final class EditionResolver
     }
 
     /**
+     * An authentic withdrawal: the vendor stating that this host no longer holds the licence.
+     *
+     * Nothing is granted, so every feature boundary closes on `valid` alone — but the state is
+     * accepted, stored and reported, which is what a domain transfer depends on.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function evaluateWithdrawal(array $payload, int $version, ?string $requestDomain): EditionState
+    {
+        // The set the licence authorises *now*, which may legitimately be empty: releasing the last
+        // domain leaves nothing behind. An issued record may never be empty; this one may.
+        $domains = $this->signedHostSet($payload, true);
+
+        if (null === $domains) {
+            return EditionState::withheld(EditionState::MALFORMED, $version);
+        }
+
+        $target = $this->hosts->normalize((string) ($payload['license_domain'] ?? ''));
+
+        if (null === $target || $target !== (string) $payload['license_domain']) {
+            return EditionState::withheld(EditionState::MALFORMED, $version);
+        }
+
+        // Exactly the inverse of the rule an issued record must satisfy, and the vendor signs it that
+        // way round on purpose: a withdrawal still listing its own target as authorised would be
+        // telling an installation to stop for a domain it is entitled to.
+        if (\in_array($target, $domains, true)) {
+            return EditionState::withheld(EditionState::MALFORMED, $version);
+        }
+
+        // Delivered rather than read from disk: it must name the host it was delivered to, and that
+        // host must be one this installation actually answers for. Refusing otherwise is what lets
+        // the vendor discover which of `example.com` / `www.example.com` an installation serves.
+        if (null !== $requestDomain
+            && (!hash_equals($requestDomain, $target) || !\in_array($target, $this->hosts->configured(), true))
+        ) {
+            return EditionState::withheld(EditionState::DOMAIN_MISMATCH, $version);
+        }
+
+        return EditionState::withdrawn(
+            $version,
+            (string) ($payload['license_package'] ?? ''),
+            $target,
+            $domains,
+        );
+    }
+
+    /**
+     * The moment the record's signed grace period ends: null when it carries no lease at all, and
+     * false when it carries one that cannot be read — which fails closed, like every other field
+     * that is present but unusable.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function leaseCutoff(array $payload): int|false|null
+    {
+        $graceUntil = $payload['license_grace_until'] ?? null;
+
+        if (null === $graceUntil) {
+            return null;
+        }
+
+        return \is_int($graceUntil) && $graceUntil > 0 ? $graceUntil : false;
+    }
+
+    /**
      * Whether an expired record qualifies for the signed Free fallback: only a Pro package, and only
      * when this exact record's signature covers `free_available = true`. A Free/Trial package that
      * itself expires has no further tier beneath it to fall back to.
@@ -229,9 +415,23 @@ final class EditionResolver
 
         $raw = $this->store->readRecord();
 
-        return null === $raw
-            ? EditionState::withheld(EditionState::MISSING)
-            : $this->evaluate($raw);
+        if (null === $raw) {
+            return EditionState::withheld(EditionState::MISSING);
+        }
+
+        $state = $this->evaluate($raw);
+
+        if (EditionState::SUPERSEDED !== $state->reason) {
+            return $state;
+        }
+
+        // The withdrawal is the newer authority, so report what it says rather than what the record
+        // it overrules says. It also names the domains the licence is authorised for now, which is
+        // the one fact an administrator wondering where it went actually needs.
+        $notice    = $this->store->readWithdrawal($this->keyOf($raw));
+        $withdrawn = null === $notice ? null : $this->evaluate($notice);
+
+        return null !== $withdrawn && EditionState::WITHDRAWN === $withdrawn->reason ? $withdrawn : $state;
     }
 
     /**
@@ -292,15 +492,19 @@ final class EditionResolver
      * would mean accepting a list the vendor did not sign in that shape, and sorting before
      * verification would hide a reordering attack entirely.
      *
+     * `$allowEmpty` is for a withdrawal only, where an empty set is the truthful statement that the
+     * licence's last domain was released. An issued record with no authorised host would be a
+     * contradiction and stays refused.
+     *
      * @param array<string, mixed> $payload
      *
      * @return list<string>|null
      */
-    private function signedHostSet(array $payload): ?array
+    private function signedHostSet(array $payload, bool $allowEmpty = false): ?array
     {
-        $domains = $payload['license_domains'];
+        $domains = $payload['license_domains'] ?? null;
 
-        if (!\is_array($domains) || !array_is_list($domains) || [] === $domains) {
+        if (!\is_array($domains) || !array_is_list($domains) || ([] === $domains && !$allowEmpty)) {
             return null;
         }
 

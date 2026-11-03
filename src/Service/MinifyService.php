@@ -21,6 +21,7 @@ use Vtinnovations\FileInspector\Dto\MinifiableFile;
 use Vtinnovations\FileInspector\Dto\MinifyResult;
 use Vtinnovations\FileInspector\Dto\MinifySelectionSummary;
 use Vtinnovations\FileInspector\Scanner\FileSystemScanner;
+use Vtinnovations\FileInspector\Scanner\LegacyPathEncoding;
 
 /**
  * Lists every CSS/JS file under the upload directory and minifies a selection of them in place.
@@ -41,6 +42,9 @@ final class MinifyService
     public const MAX_BATCH_SIZE = 500;
 
     private const EXTENSIONS = ['css', 'js'];
+
+    /** Prefix of the error reason for a file left untouched because it looks syntactically broken. */
+    public const BROKEN_PREFIX = 'not minified, the file looks broken: ';
 
     public function __construct(
         private readonly ContaoFramework $framework,
@@ -133,8 +137,8 @@ final class MinifyService
                 continue;
             }
 
-            $absolutePath = $this->projectDir . \DIRECTORY_SEPARATOR . str_replace('/', \DIRECTORY_SEPARATOR, $sanitised);
-            $realPath     = realpath($absolutePath);
+            // Also finds a Latin-1 named file that the scanner reported under its UTF-8 name.
+            $realPath = LegacyPathEncoding::realpath($this->projectDir, $sanitised);
 
             if (false === $realPath) {
                 $invalidPaths[] = $rawPath;
@@ -219,6 +223,18 @@ final class MinifyService
 
             if (false === $original) {
                 $reason = 'could not read file';
+                $this->logger->logFailed($batchId, $path, $reason);
+                $errors[$path] = $reason;
+                ++$failed;
+                continue;
+            }
+
+            // The minifier does not parse: a broken file would come out broken and harder to
+            // repair. Leave it untouched and say why instead.
+            $problem = SyntaxSanityCheck::problem($extension, $original);
+
+            if (null !== $problem) {
+                $reason = self::BROKEN_PREFIX . $problem;
                 $this->logger->logFailed($batchId, $path, $reason);
                 $errors[$path] = $reason;
                 ++$failed;

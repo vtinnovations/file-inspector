@@ -24,7 +24,9 @@ use Vtinnovations\FileInspector\Dto\TextContentField;
  *
  * A field qualifies when:
  *   - its inputType is "textarea" or "codeEditor", OR
- *   - eval.rte is set to any non-empty value (tinyMCE, ace, …).
+ *   - eval.rte is set to any non-empty value (tinyMCE, ace, …), OR
+ *   - its inputType is "text" AND eval.dcaPicker is true (URL/link fields
+ *     where the Contao DCA picker inserts {{file::UUID}} insert tags).
  *
  * Fields that are also file pickers (fileTree, eval.files, eval.filesOnly) are
  * excluded because those are already handled by DcaFileReferenceCollector.
@@ -99,6 +101,16 @@ final class TextFieldDiscovery
     }
 
     /**
+     * A field qualifies as "text content" when its value is stored as free-form
+     * text that may contain inline file references (insert tags, file paths,
+     * HTML snippets).
+     *
+     * Three groups:
+     *   1. textarea / codeEditor  — always eligible (large free-text fields).
+     *   2. RTE fields             — rich-text editors that embed HTML with file refs.
+     *   3. text + dcaPicker       — URL/link fields where the DCA picker writes
+     *                               insert tags like {{file::UUID}} or {{link_url::UUID}}.
+     *
      * @param array<string, mixed> $config
      */
     private function isTextContent(array $config): bool
@@ -109,7 +121,18 @@ final class TextFieldDiscovery
             return true;
         }
 
-        return !empty($config['eval']['rte']);
+        if (!empty($config['eval']['rte'])) {
+            return true;
+        }
+
+        // Text inputs with dcaPicker are URL/link fields where the Contao picker
+        // stores insert tags ({{file::UUID}}, {{link_url::UUID}}, etc.) or bare
+        // file paths.  These are scanned by ContentScanner just like textarea content.
+        if ('text' === $inputType && !empty($config['eval']['dcaPicker'])) {
+            return true;
+        }
+
+        return false;
     }
 
     /**

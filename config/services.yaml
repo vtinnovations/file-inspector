@@ -29,6 +29,8 @@ services:
             - '../src/Enum/'
             - '../src/BackendModule/'
             - '../src/Job/ScanJob.php'
+            - '../src/Job/DeleteJob.php'
+            - '../src/Job/RestoreJob.php'
             - '../src/FileInspector.php'
             # Thrown, not injected.
             - '../src/Service/EntitlementDeniedException.php'
@@ -62,6 +64,26 @@ services:
     Vtinnovations\FileInspector\Scanner\ContentScanner:
         arguments:
             $uploadPath: '%contao.upload_path%'
+
+    # ── Template / project-code reference collector (Normal + Deep) ───────────
+    # Scans templates/, contao/, src/ and config/ for hardcoded file paths. Runs in
+    # Normal mode too: template directories are small, and without this a file
+    # referenced only from a template is reported as unreferenced — which is
+    # exactly the case that makes deleting "unreferenced" files break a site.
+    Vtinnovations\FileInspector\Collector\TemplateFileReferenceCollector:
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+            # $contentScanner and $fileRegistry are autowired
+
+    # ── Database path reference collector (Normal + Deep) ─────────────────────
+    # Finds files referenced by their path or UUID in any database column the
+    # content/DCA collectors do not read (plain text fields, serialized/JSON values
+    # such as RockSolid's rsce_data, legacy path data in file pickers, columns
+    # without a DCA). UUIDs count as text, 32 hex digits or 16 raw bytes.
+    Vtinnovations\FileInspector\Collector\DatabasePathReferenceCollector:
+        arguments:
+            $uploadPath: '%contao.upload_path%'
+            # $connection, $textFieldDiscovery, $fileFieldDiscovery, $contentScanner and $fileRegistry are autowired
 
     # ── Deep Scan: source-file iteration and reference index ─────────────────
     # $maxSourceFileSizeBytes — source files larger than this (bytes) are skipped
@@ -104,7 +126,7 @@ services:
     Vtinnovations\FileInspector\Runner\NormalScanRunner:
         arguments:
             $collectors: !tagged_iterator fi.collector.normal
-            # $fileSystemScanner and $fileRegistry are autowired
+            # $fileSystemScanner, $fileRegistry, $folderResolver, and $cssResolver are autowired
 
     Vtinnovations\FileInspector\Runner\DeepScanRunner:
         arguments:
@@ -249,6 +271,45 @@ services:
             $uploadPath:       '%contao.upload_path%'
             # $fileSystemScanner, $fileRegistry, $cssResolver, $sourceFileIterator,
             # $patternScanner, $scanRepository, and $retentionManager are autowired
+
+    # ── Async delete job store ────────────────────────────────────────────────
+    # Persists in-progress delete jobs to var/fi_delete_jobs/ between AJAX ticks.
+    # Independent of the scan lock — a delete and a scan cannot conflict because
+    # deletes only touch files the scan has already classified.
+    Vtinnovations\FileInspector\Job\DeleteJobStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Delete guard ──────────────────────────────────────────────────────────
+    # Re-checks a delete selection against the references that exist right now
+    # (Normal-scan collectors), so a stale results page cannot delete a file that
+    # came into use after the scan. Public: the BackendModule fetches it.
+    Vtinnovations\FileInspector\Service\InUseGuard:
+        public: true
+
+    # ── Async delete job runner ───────────────────────────────────────────────
+    # Validates (dropping files that are in use right now, see InUseGuard) and then
+    # deletes files in batches of 50 per tick, moving each into the recycle bin. Uses CleanupService::deleteFileSlice() for the
+    # per-file loop and CleanupService::buildSummary() for path validation.
+    Vtinnovations\FileInspector\Job\DeleteJobRunner:
+        public: true
+        # $cleanup, $policy are autowired; $logger is the monolog channel
+
+    # ── Async restore job store ───────────────────────────────────────────────
+    # Persists in-progress restore jobs to var/fi_restore_jobs/ between AJAX
+    # ticks. Independent of scan and delete locks.
+    Vtinnovations\FileInspector\Job\RestoreJobStore:
+        public: true
+        arguments:
+            $projectDir: '%kernel.project_dir%'
+
+    # ── Async restore job runner ──────────────────────────────────────────────
+    # Restores files from the bin in batches of 50 per tick, moving each back
+    # to its original location and reinstating the DBAFS row.
+    Vtinnovations\FileInspector\Job\RestoreJobRunner:
+        public: true
+        # $bin is autowired; $logger is the monolog channel
 
     # ── File Usage Explorer ───────────────────────────────────────────────────
     # Reuses stored scan results / evidence to report where a file is used and

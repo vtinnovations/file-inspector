@@ -17,19 +17,23 @@ use Vtinnovations\FileInspector\Collector\NormalCollectorInterface;
 use Vtinnovations\FileInspector\Dto\ReferenceEvidence;
 use Vtinnovations\FileInspector\Dto\ScanReport;
 use Vtinnovations\FileInspector\Dto\ScanResult;
+use Vtinnovations\FileInspector\Dto\UncertaintyReason;
 use Vtinnovations\FileInspector\Enum\FileStatus;
 use Vtinnovations\FileInspector\Enum\ScanMode;
 use Vtinnovations\FileInspector\Scanner\FileSystemScanner;
+use Vtinnovations\FileInspector\Service\CssDependencyResolver;
 use Vtinnovations\FileInspector\Service\FileRegistry;
+use Vtinnovations\FileInspector\Service\FolderReferenceResolver;
 use Vtinnovations\FileInspector\Service\UnusedFileScanner;
 
 /**
- * Executes a Normal (database-only) scan.
+ * Executes a Normal scan.
  *
- * The Normal scan collects file references exclusively from DCA file-picker
- * fields and text/HTML content columns — both of which are streamed from the
- * database row-by-row.  No source-file traversal, no CSS dependency graph, and
- * no uncertainty analysis are performed.
+ * The Normal scan drains every `fi.collector.normal` collector — DCA file-picker
+ * fields, text/HTML content columns, upload paths in any other database column,
+ * and the project's own templates and code — then expands folder references and
+ * transitive CSS dependencies. The only UNCERTAIN results come from stylesheets
+ * nothing references; the source-code uncertainty analysis is Deep-only.
  *
  * Memory profile:
  *   • $evidenceMap   — one entry per referenced UUID (bounded by DBAFS size)
@@ -50,6 +54,8 @@ final class NormalScanRunner
     public function __construct(
         private readonly FileSystemScanner $fileSystemScanner,
         private readonly FileRegistry $fileRegistry,
+        private readonly FolderReferenceResolver $folderResolver,
+        private readonly CssDependencyResolver $cssResolver,
         private readonly iterable $collectors,
     ) {
     }
@@ -58,12 +64,13 @@ final class NormalScanRunner
     {
         $startedAt = microtime(true);
 
-        [$evidenceMap, $evidenceTotals] = $this->collectReferences();
+        [$evidenceMap, $evidenceTotals, $uncertaintyMap] = $this->collectEvidence();
 
         $pathToUuid = $this->fileRegistry->getPathToUuidMap();
 
-        $results         = [];
-        $referencedCount = 0;
+        $results           = [];
+        $referencedCount   = 0;
+        $uncertainCount    = 0;
         $unreferencedBytes = 0;
 
         // Single pass — no iterator_to_array.
@@ -72,9 +79,14 @@ final class NormalScanRunner
             $evidence = null !== $uuid ? ($evidenceMap[$uuid] ?? []) : [];
             $total    = null !== $uuid ? ($evidenceTotals[$uuid] ?? \count($evidence)) : 0;
 
+            $reasons  = [] === $evidence && null !== $uuid ? ($uncertaintyMap[$uuid] ?? []) : [];
+
             if ([] !== $evidence) {
                 $status = FileStatus::Referenced;
                 ++$referencedCount;
+            } elseif ([] !== $reasons) {
+                $status = FileStatus::Uncertain;
+                ++$uncertainCount;
             } else {
                 $status = FileStatus::NoReferencesFound;
                 $unreferencedBytes += $item->size;
@@ -85,9 +97,9 @@ final class NormalScanRunner
                 $item->size,
                 $item->modifiedAt,
                 $status,
-                $uuid,
+                FileRegistry::realUuid($uuid), // synthetic key for unsynced files → null
                 $evidence,
-                [],
+                $reasons,
                 $total,
             );
         }
@@ -110,13 +122,37 @@ final class NormalScanRunner
             $results,
             $total,
             $referencedCount,
-            0,
-            $total - $referencedCount,
+            $uncertainCount,
+            $total - $referencedCount - $uncertainCount,
             new \DateTimeImmutable(),
             microtime(true) - $startedAt,
             ScanMode::Normal,
             $unreferencedBytes,
         );
+    }
+
+    /**
+     * Every reference Normal mode knows about right now: all collectors, then folder
+     * expansion, then CSS dependencies. Also used to re-check a selection just before
+     * deleting it, so a file that came into use after the scan is not removed.
+     *
+     * @return array{0: array<string, list<ReferenceEvidence>>, 1: array<string, int>, 2: array<string, list<UncertaintyReason>>}
+     *         evidence map, evidence totals, uncertainty map — all keyed by registry key
+     */
+    public function collectEvidence(): array
+    {
+        [$evidenceMap, $evidenceTotals] = $this->collectReferences();
+
+        // Resolve folder UUIDs: when a DCA field references a folder, propagate
+        // the evidence to every file inside that folder.
+        [$evidenceMap, $evidenceTotals] = $this->folderResolver->resolve($evidenceMap, $evidenceTotals);
+
+        // CSS dependencies: assets reachable from a referenced stylesheet are
+        // REFERENCED; a stylesheet nothing references, and what only it loads, are
+        // UNCERTAIN (see CssDependencyResolver).
+        [$evidenceMap, $uncertaintyMap] = $this->cssResolver->resolveWithUncertainty($evidenceMap);
+
+        return [$evidenceMap, $evidenceTotals, $uncertaintyMap];
     }
 
     /**

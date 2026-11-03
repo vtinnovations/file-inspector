@@ -401,7 +401,7 @@ html[data-color-scheme="light"] {
             <div class="fi-stat-sub"><?= $L['detail_stat_referenced_sub'] ?></div>
         </div>
 
-        <?php if ($record->mode === ScanMode::Deep): ?>
+        <?php if ($record->mode === ScanMode::Deep || $record->uncertainCount > 0): ?>
         <div class="fi-stat-card fi-stat-card--warn">
             <div class="fi-stat-label"><?= $L['detail_stat_uncertain'] ?></div>
             <div class="fi-stat-val"><?= number_format($record->uncertainCount) ?></div>

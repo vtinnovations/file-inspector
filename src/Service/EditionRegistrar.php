@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Vtinnovations\FileInspector\Service;
 
+use Vtinnovations\FileInspector\Dto\EditionState;
 use Vtinnovations\FileInspector\Repository\EditionNotes;
 use Vtinnovations\FileInspector\Repository\EditionRecordStore;
 use Vtinnovations\FileInspector\Repository\ExchangeJournal;
@@ -32,6 +33,11 @@ use Vtinnovations\FileInspector\Repository\ExchangeJournal;
  * A failure at any step leaves the installed record untouched. The one exception is an authenticated
  * denial, which clears it — that is the vendor saying this installation is no longer entitled, which
  * is a different thing from being unable to ask.
+ *
+ * A delivery may also carry the opposite of an entitlement. A signed withdrawal — what a domain
+ * transfer sends the host the licence moved away from — is a successful update, not a rejected
+ * packet: it is proven the same way, stored as the floor every later record is measured against, and
+ * acknowledged, so the vendor knows the old installation has given the licence up.
  */
 final class EditionRegistrar
 {
@@ -58,6 +64,9 @@ final class EditionRegistrar
 
     /** Everything verified, but the record could not be activated on disk. */
     public const STORE_FAILED = 'store_failed';
+
+    /** The shortest gap between two unattended attempts, so an outage cannot become a flood. */
+    private const MIN_ATTEMPT_GAP_SECONDS = 3600;
 
     public function __construct(
         private readonly VendorExchange $exchange,
@@ -114,7 +123,7 @@ final class EditionRegistrar
     }
 
     /**
-     * Applies an already authenticated vendor delivery.
+     * Applies an already authenticated vendor delivery, whichever way it points.
      *
      * The caller has proven the request; this proves the package, and refuses anything that is not
      * strictly newer than what is installed. An older revision is refused even when it is genuinely
@@ -144,6 +153,17 @@ final class EditionRegistrar
 
         $state = $this->resolver->evaluate($bytes, $domain);
 
+        // Authentic, and what it authentically says is that this host no longer holds the licence.
+        if (EditionState::WITHDRAWN === $state->reason) {
+            return $this->applyWithdrawal($bytes, $state, $installed, $requestId, $nonce, $bodyHash);
+        }
+
+        // Genuinely signed, but already overtaken by a withdrawal of the same licence: a rollback
+        // attempt rather than an unauthenticated one, and answered as the conflict it is.
+        if (EditionState::SUPERSEDED === $state->reason) {
+            return ['status' => 'rejected', 'code' => 409, 'version' => $installed];
+        }
+
         if (!$state->valid) {
             return ['status' => 'unauthorized', 'code' => 401, 'version' => $installed];
         }
@@ -157,6 +177,92 @@ final class EditionRegistrar
         }
 
         $this->notes->recordVerification($state->package);
+        $this->journal->remember($requestId, $nonce, $bodyHash, $state->version);
+
+        return ['status' => 'updated', 'code' => 200, 'version' => $state->version];
+    }
+
+    /**
+     * Re-asks the vendor when the record's own signed deadline says it is time, and not otherwise.
+     *
+     * Two clocks, and both have to agree. The deadline comes from inside the signature, so it cannot
+     * be postponed by editing anything on this installation; the attempt timestamp beside the record
+     * is only a throttle, so an outage costs one request an hour rather than one per page.
+     *
+     * @return bool whether the vendor was actually asked
+     */
+    public function refreshIfDue(): bool
+    {
+        $reason = $this->resolver->state()->reason;
+
+        // Never unasked, once the vendor has withdrawn the licence from this host. Asking again
+        // would mean this installation quietly re-acquiring a licence it has just been told it may
+        // not run — and on a licence with a spare slot it would succeed, which would undo the whole
+        // point of being told. Only the vendor pushing a newer state, or an administrator pressing
+        // "Update Licence" here, may reinstate it.
+        if (EditionState::WITHDRAWN === $reason || EditionState::SUPERSEDED === $reason) {
+            return false;
+        }
+
+        $dueAt = $this->resolver->refreshDueAt();
+
+        if (null === $dueAt || time() < $dueAt || !$this->notes->mayAttempt(self::MIN_ATTEMPT_GAP_SECONDS)) {
+            return false;
+        }
+
+        // Recorded before the attempt, not after it: a request that dies mid-flight must still count,
+        // or a permanent failure would be retried on every single request.
+        $this->notes->recordAttempt();
+        $this->refresh();
+
+        return true;
+    }
+
+    /**
+     * Stores a signed withdrawal and stands the entitlement down.
+     *
+     * The notice is kept beside the record rather than in place of it, addressed to the licence it
+     * concerns. That is what makes it a floor: the record it overrules stays readable, an older one
+     * restored from a backup is measured against the same notice, and a withdrawal of some *other*
+     * licence — a host that changed hands, say — cannot destroy a record this installation is
+     * legitimately running.
+     *
+     * @return array{status: string, code: int, version: int}
+     */
+    private function applyWithdrawal(
+        string $bytes,
+        EditionState $state,
+        int $installed,
+        string $requestId,
+        string $nonce,
+        string $bodyHash,
+    ): array {
+        $key   = $this->resolver->keyOf($bytes);
+        $floor = $this->resolver->withdrawalVersion($key);
+
+        // What this installation already holds for this licence — the notice outranks the record it
+        // withdrew, so a replay must be measured against the higher of the two, not against the
+        // record alone.
+        $held = max($installed, $floor);
+
+        // Strictly newer than any withdrawal already held for this licence, and never behind the
+        // record it withdraws: a replayed older notice must not reopen a settled question.
+        if ('' === $key
+            || $state->version <= $floor
+            || ($state->version < $installed && $key === $this->resolver->authenticatedKey())
+        ) {
+            return ['status' => 'rejected', 'code' => 409, 'version' => $held];
+        }
+
+        if (!$this->store->writeWithdrawal($key, $bytes)) {
+            return ['status' => 'error', 'code' => 500, 'version' => $held];
+        }
+
+        $this->resolver->reset();
+
+        // The vendor has just spoken, so this is a verification like any other — recorded with no
+        // package, because there is no longer one to remember.
+        $this->notes->recordVerification('');
         $this->journal->remember($requestId, $nonce, $bodyHash, $state->version);
 
         return ['status' => 'updated', 'code' => 200, 'version' => $state->version];

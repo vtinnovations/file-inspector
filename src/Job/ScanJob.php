@@ -23,9 +23,14 @@ use Vtinnovations\FileInspector\Enum\ScanMode;
  * FileSystemItem) are encoded as associative arrays matching the ScanRepository
  * wire format; ScanJobRunner decodes them only when passing to typed APIs.
  *
- * Phases for Normal scan:  collecting_refs → scanning_files → finalising → complete
+ * Phases for Normal scan:  collecting_refs → building_css → scanning_files
+ *                           → finalising → complete
  * Phases for Deep scan:    collecting_refs → building_css → scanning_files
  *                           → analysing_uncertainty → finalising → complete
+ *
+ * building_css runs in both modes: assets reachable only through a CSS url()
+ * or @import (fonts, background images) must be resolved regardless of depth,
+ * or they are reported as unreferenced and deleting them breaks the site.
  *
  * The 'failed' phase is set on unrecoverable errors; it is terminal.
  */
@@ -96,7 +101,7 @@ final class ScanJob
 
         return match ($this->phase) {
             'collecting_refs'       => $deep ? 5.0  : 8.0,
-            'building_css'          => 18.0,
+            'building_css'          => $deep ? 18.0 : 12.0,
             'scanning_files'        => $this->batchProgress($deep ? 20.0 : 15.0, $deep ? 50.0 : 85.0),
             'analysing_uncertainty' => $this->batchProgress(50.0, 90.0),
             'finalising'            => $deep ? 92.0 : 88.0,

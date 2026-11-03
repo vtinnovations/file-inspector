@@ -182,6 +182,62 @@ final class DbafsGateway
         }
     }
 
+    /**
+     * Make sure every folder above $relativePath has a tl_files row, creating the missing ones,
+     * and return the hex uuid of the immediate parent (null when the parent is the upload root,
+     * whose children have no pid).
+     *
+     * A file restored after its folder was deleted would otherwise point at a folder uuid that no
+     * longer exists, and Contao's file manager never shows it. Created folders get an empty hash;
+     * Contao recomputes it on the next synchronisation.
+     */
+    public function ensureParentFolders(string $relativePath, string $uploadPath): ?string
+    {
+        $root   = trim(str_replace('\\', '/', $uploadPath), '/');
+        $parent = \dirname(str_replace('\\', '/', $relativePath));
+
+        if ($parent === $root || !str_starts_with($parent . '/', $root . '/')) {
+            return null;
+        }
+
+        $live   = array_map('strtolower', array_keys($this->columns()));
+        $path   = $root;
+        $pidHex = null;
+
+        foreach (explode('/', substr($parent, \strlen($root) + 1)) as $segment) {
+            $path .= '/' . $segment;
+
+            $uuid = $this->connection->fetchOne(
+                "SELECT uuid FROM tl_files WHERE path = ? AND type = 'folder' LIMIT 1",
+                [$path],
+            );
+
+            if (false === $uuid || null === $uuid) {
+                $uuid = $this->newUuid();
+                $row  = array_intersect_key([
+                    'pid'       => null === $pidHex ? null : hex2bin($pidHex),
+                    'tstamp'    => time(),
+                    'uuid'      => $uuid,
+                    'type'      => 'folder',
+                    'path'      => $path,
+                    'hash'      => '',
+                    'name'      => $segment,
+                    'extension' => '',
+                    'found'     => '1',
+                ], array_flip($live));
+
+                $this->connection->insert('tl_files', $row, array_intersect_key(
+                    ['pid' => ParameterType::BINARY, 'uuid' => ParameterType::BINARY],
+                    $row,
+                ));
+            }
+
+            $pidHex = bin2hex((string) $uuid);
+        }
+
+        return $pidHex;
+    }
+
     /** Whether any tl_files row (file or folder) currently occupies a path. */
     public function pathExists(string $relativePath): bool
     {
@@ -206,6 +262,16 @@ final class DbafsGateway
     }
 
     // ── Internals ──────────────────────────────────────────────────────────────
+
+    /** Random RFC 4122 v4 uuid, 16 raw bytes — tl_files only needs uniqueness. */
+    private function newUuid(): string
+    {
+        $bytes    = random_bytes(16);
+        $bytes[6] = \chr((\ord($bytes[6]) & 0x0F) | 0x40);
+        $bytes[8] = \chr((\ord($bytes[8]) & 0x3F) | 0x80);
+
+        return $bytes;
+    }
 
     /** @return list<string> */
     private function binaryColumns(): array

@@ -97,7 +97,7 @@ h2.sub_headline { max-width: 760px; margin-left: auto; margin-right: auto; }
     <div class="fi-alert fi-alert--error" style="margin-bottom:16px;">
         <span class="fi-alert-icon" aria-hidden="true">⚠</span>
         <div><?= sprintf(
-            $L['cf_intro'] ?? '%d of the selected files already exist at their original location. Choose whether to replace what is there now or skip the restore. Non-conflicting files will be restored either way.',
+            $L['cf_intro'] ?? '%d of the selected files already exist at their original location. Choose whether to replace what is there now or skip the restore. Non-conflicting files will be restored either way. A replaced file is moved to the recycle bin, so you can still get it back.',
             count($conflicts),
         ) ?></div>
     </div>

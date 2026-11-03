@@ -333,12 +333,11 @@ final class ImageOptimizationServiceTest extends TestCase
 
     /**
      * The mirror case of the test above, run on exactly the kind of GD build that motivated
-     * finalizeEncodedFile(): imageavif() exists and returns true but the codec is runtime-disabled,
-     * so it silently writes nothing. That must surface as a real failure, and must not leave a
-     * 0-byte file behind to permanently block every future conversion attempt for this path (a
-     * target that already exists is never overwritten — see class docblock).
+     * ImageCapabilities' test encode: imageavif() exists and returns true but the codec is
+     * runtime-disabled, so it silently writes nothing. AVIF must then not be offered at all, and a
+     * conversion request must be refused before anything — not even a 0-byte file — is written.
      */
-    public function testConvertFilesReportsFailureAndCleansUpWhenTheEncoderLiesAboutSuccess(): void
+    public function testAvifIsNotOfferedWhenTheEncoderSilentlyProducesNothing(): void
     {
         if (!\function_exists('imageavif') || self::gdCanReallyEncodeAvif()) {
             self::markTestSkipped('Needs a GD build where imageavif() exists but silently produces empty output.');
@@ -349,12 +348,16 @@ final class ImageOptimizationServiceTest extends TestCase
         $stack   = $this->paidPolicy();
         $service = $this->service($stack);
 
-        ['summary' => $summary] = $service->buildSelection(['files/photo.png'], 'avif');
-        $result = $service->convertFiles($summary, 'tester');
+        self::assertFalse($service->capabilities()->supports('avif'));
 
-        self::assertSame(0, $result->convertedCount);
-        self::assertSame(1, $result->failedCount);
-        self::assertArrayHasKey('files/photo.png', $result->errors);
+        ['summary' => $summary] = $service->buildSelection(['files/photo.png'], 'avif');
+
+        try {
+            $service->convertFiles($summary, 'tester');
+            self::fail('Converting to an unsupported format must be refused.');
+        } catch (\RuntimeException) {
+        }
+
         self::assertFileDoesNotExist($this->abs('files/photo.avif'));
     }
 

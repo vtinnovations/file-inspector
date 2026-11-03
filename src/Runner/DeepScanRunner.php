@@ -25,6 +25,7 @@ use Vtinnovations\FileInspector\Scanner\FileSystemScanner;
 use Vtinnovations\FileInspector\Service\CssDependencyResolver;
 use Vtinnovations\FileInspector\Service\EntitlementPolicy;
 use Vtinnovations\FileInspector\Service\FileRegistry;
+use Vtinnovations\FileInspector\Service\FolderReferenceResolver;
 use Vtinnovations\FileInspector\Service\UncertaintyAnalyser;
 use Vtinnovations\FileInspector\Service\UnusedFileScanner;
 
@@ -61,6 +62,7 @@ final class DeepScanRunner
     public function __construct(
         private readonly FileSystemScanner $fileSystemScanner,
         private readonly FileRegistry $fileRegistry,
+        private readonly FolderReferenceResolver $folderResolver,
         private readonly iterable $normalCollectors,
         private readonly iterable $deepCollectors,
         private readonly CssDependencyResolver $cssResolver,
@@ -81,8 +83,12 @@ final class DeepScanRunner
         // ── Phase 1: direct references ───────────────────────────────────────
         [$evidenceMap, $evidenceTotals] = $this->collectReferences();
 
+        // ── Phase 1b: folder UUID propagation ────────────────────────────────
+        [$evidenceMap, $evidenceTotals] = $this->folderResolver->resolve($evidenceMap, $evidenceTotals);
+
         // ── Phase 2: CSS transitive dependencies ─────────────────────────────
-        $evidenceMap = $this->cssResolver->resolve($evidenceMap);
+        // Unreferenced stylesheets (and what only they load) come back as uncertainty.
+        [$evidenceMap, $cssUncertainty] = $this->cssResolver->resolveWithUncertainty($evidenceMap);
 
         // ── Phase 3: buffer filesystem ───────────────────────────────────────
         $allItems   = iterator_to_array($this->fileSystemScanner->scan(), false);
@@ -101,6 +107,10 @@ final class DeepScanRunner
         $uncertaintyMap = [] !== $candidates
             ? $this->uncertaintyAnalyser->analyse($candidates)
             : [];
+
+        foreach ($cssUncertainty as $uuid => $reasons) {
+            $uncertaintyMap[$uuid] = array_merge($reasons, $uncertaintyMap[$uuid] ?? []);
+        }
 
         // Collect skip stats from the last SourceFileIterator run (UncertaintyAnalyser
         // calls iterate() last; stats reflect the final traversal).
@@ -135,7 +145,7 @@ final class DeepScanRunner
                 $item->size,
                 $item->modifiedAt,
                 $status,
-                $uuid,
+                FileRegistry::realUuid($uuid), // synthetic key for unsynced files → null
                 $evidence,
                 $reasons,
                 $total,

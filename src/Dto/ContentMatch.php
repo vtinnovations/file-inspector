@@ -16,7 +16,7 @@ namespace Vtinnovations\FileInspector\Dto;
 /**
  * A single regex hit produced by {@see \Vtinnovations\FileInspector\Scanner\ContentScanner}.
  *
- * @internal Only used between ContentScanner and ContentFileReferenceCollector.
+ * @internal Only used between ContentScanner and the collectors that resolve its matches.
  */
 final readonly class ContentMatch
 {

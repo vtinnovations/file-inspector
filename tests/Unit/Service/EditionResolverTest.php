@@ -122,8 +122,21 @@ final class EditionResolverTest extends TestCase
         );
     }
 
-    public function testANonValidStatusIsRefused(): void
+    public function testAStatusThisBuildDoesNotKnowIsRefusedRatherThanGuessed(): void
     {
+        // The contract defines two states, and only two. Anything else may mean something this
+        // build has never heard of, so it is refused rather than read as the nearest thing.
+        // `revoked` is the other known state and has its own section below.
+        self::assertSame(
+            EditionState::MALFORMED,
+            $this->resolver()->evaluate($this->factory->record(['validation_status' => 'suspended']))->reason,
+        );
+    }
+
+    public function testARevocationNamingAStillAuthorisedHostIsRefused(): void
+    {
+        // Authentic, and self-contradictory: it withdraws a host its own authorised set still lists.
+        // The vendor refuses to sign this; this side refuses to apply it.
         self::assertSame(
             EditionState::MALFORMED,
             $this->resolver()->evaluate($this->factory->record(['validation_status' => 'revoked']))->reason,
@@ -337,6 +350,231 @@ final class EditionResolverTest extends TestCase
 
         self::assertSame('', $resolver->authenticatedKey());
         self::assertSame(0, $resolver->authenticatedVersion());
+    }
+
+    // ── Withdrawal: the authentic negative state ─────────────────────────────
+
+    public function testASignedWithdrawalIsAnAuthoritativeStateAndNotAFailedCheck(): void
+    {
+        $state = $this->resolver()->evaluate($this->factory->withdrawal());
+
+        self::assertFalse($state->valid, 'Nothing may be granted by a withdrawal.');
+        self::assertSame(EditionState::WITHDRAWN, $state->reason);
+        self::assertSame(8, $state->version);
+        self::assertSame('example.com', $state->matchedDomain, 'The host being withdrawn.');
+        self::assertSame(['new.example.net'], $state->boundDomains, 'Where the licence went.');
+    }
+
+    public function testAWithdrawalMayCarryAnEmptyAuthorisedSet(): void
+    {
+        // Releasing the last domain leaves nothing behind. An issued record may never say this; a
+        // withdrawal saying it is the truth, and refusing it would leave the host licensed for ever.
+        $state = $this->resolver()->evaluate($this->factory->withdrawal(['license_domains' => []]));
+
+        self::assertSame(EditionState::WITHDRAWN, $state->reason);
+        self::assertSame([], $state->boundDomains);
+    }
+
+    public function testAWithdrawalThatStillListsItsOwnTargetIsRefused(): void
+    {
+        // The vendor refuses to sign this, and so does this side: a withdrawal naming a host the
+        // licence still authorises would be an outage nobody asked for.
+        $state = $this->resolver()->evaluate($this->factory->withdrawal([
+            'license_domains' => ['example.com', 'new.example.net'],
+        ]));
+
+        self::assertSame(EditionState::MALFORMED, $state->reason);
+    }
+
+    public function testAWithdrawalDeliveredUnderAnotherHostIsRefused(): void
+    {
+        self::assertSame(
+            EditionState::DOMAIN_MISMATCH,
+            $this->resolver()->evaluate($this->factory->withdrawal(), 'staging.example.com')->reason,
+        );
+    }
+
+    public function testAWithdrawalMustNameAHostThisInstallationAnswersFor(): void
+    {
+        // How the vendor discovers which of `example.com` / `www.example.com` an installation
+        // actually serves: the one it does not serve says no.
+        $withdrawal = $this->factory->withdrawal(['license_domain' => 'www.example.com']);
+
+        self::assertSame(
+            EditionState::DOMAIN_MISMATCH,
+            $this->resolver()->evaluate($withdrawal, 'www.example.com')->reason,
+        );
+    }
+
+    public function testALifetimeRecordCanStillBeWithdrawn(): void
+    {
+        // "Lifetime" means no expiry. It does not mean irrevocable.
+        $withdrawal = $this->factory->withdrawal([
+            'license_lifetime'   => true,
+            'license_expires_at' => null,
+        ]);
+
+        self::assertSame(EditionState::WITHDRAWN, $this->resolver()->evaluate($withdrawal)->reason);
+    }
+
+    // ── Withdrawal as the floor: rollback resistance ─────────────────────────
+
+    public function testAStoredWithdrawalOutranksTheRecordItWithdraws(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace($this->factory->record(), null, static fn (): bool => true);
+        $store->writeWithdrawal('FI-TEST-0000-1234', $this->factory->withdrawal());
+
+        $state = $resolver->state();
+
+        self::assertFalse($state->valid);
+        self::assertSame(EditionState::WITHDRAWN, $state->reason, 'Reported as what the notice says, not as a corrupt record.');
+        self::assertSame(['new.example.net'], $state->boundDomains);
+    }
+
+    public function testRestoringAnOlderValidRecordCannotUndoAWithdrawal(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->writeWithdrawal('FI-TEST-0000-1234', $this->factory->withdrawal());
+
+        // A backup from before the transfer: genuinely signed, genuinely valid, simply out of date.
+        $store->replace($this->factory->record(['license_version' => 7]), null, static fn (): bool => true);
+
+        self::assertFalse($resolver->state()->valid);
+        self::assertSame(8, $resolver->withdrawalVersion('FI-TEST-0000-1234'));
+    }
+
+    public function testAWithdrawalAtTheSameRevisionAlsoOutranksTheRecord(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace($this->factory->record(['license_version' => 7]), null, static fn (): bool => true);
+        $store->writeWithdrawal('FI-TEST-0000-1234', $this->factory->withdrawal(['license_version' => 7]));
+
+        self::assertFalse($resolver->state()->valid);
+    }
+
+    public function testANewerValidRecordOutranksAnEarlierWithdrawal(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->writeWithdrawal('FI-TEST-0000-1234', $this->factory->withdrawal(['license_version' => 8]));
+        $store->replace($this->factory->record(['license_version' => 9]), null, static fn (): bool => true);
+
+        // The licence came back — bound again, at a revision the vendor issued after withdrawing it.
+        self::assertTrue($resolver->state()->valid);
+    }
+
+    public function testAWithdrawalOfAnotherLicenceLeavesThisOneAlone(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace($this->factory->record(), null, static fn (): bool => true);
+        $store->writeWithdrawal('SOMEONE-ELSES-KEY', $this->factory->withdrawal([
+            'license_key'     => 'SOMEONE-ELSES-KEY',
+            'license_version' => 99,
+        ]));
+
+        self::assertTrue($resolver->state()->valid, 'A host that changed hands must not disable the new owner.');
+    }
+
+    public function testAWithdrawalNoticeNamingAnotherLicenceIsIgnored(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace($this->factory->record(), null, static fn (): bool => true);
+
+        // Filed under this licence, but the signed contents are about another one. Believing the
+        // filename over the signature is how a floor would be raised by moving a file.
+        $store->writeWithdrawal('FI-TEST-0000-1234', $this->factory->withdrawal([
+            'license_key'     => 'SOMEONE-ELSES-KEY',
+            'license_version' => 99,
+        ]));
+
+        self::assertTrue($resolver->state()->valid);
+        self::assertSame(0, $resolver->withdrawalVersion('FI-TEST-0000-1234'));
+    }
+
+    public function testATamperedWithdrawalNoticeCannotWithholdAnything(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace($this->factory->record(), null, static fn (): bool => true);
+        $store->writeWithdrawal(
+            'FI-TEST-0000-1234',
+            str_replace('"license_version":8', '"license_version":99', $this->factory->withdrawal()),
+        );
+
+        self::assertTrue($resolver->state()->valid);
+        self::assertSame(0, $resolver->withdrawalVersion('FI-TEST-0000-1234'));
+    }
+
+    // ── The signed refresh lease ─────────────────────────────────────────────
+
+    public function testARecordPastItsSignedGracePeriodStopsGranting(): void
+    {
+        $state = $this->resolver()->evaluate($this->factory->record([
+            'license_refresh_required_at' => time() - 172800,
+            'license_grace_until'         => time() - 60,
+        ]));
+
+        self::assertFalse($state->valid, 'A lease that has run out must fail closed, not run on.');
+        self::assertSame(EditionState::LEASE_EXPIRED, $state->reason);
+        self::assertSame(7, $state->version, 'Still authentic, so it still counts as rollback material.');
+    }
+
+    public function testARecordInsideItsSignedGracePeriodStillGrants(): void
+    {
+        $state = $this->resolver()->evaluate($this->factory->record([
+            'license_refresh_required_at' => time() - 60,
+            'license_grace_until'         => time() + 86400,
+        ]));
+
+        self::assertTrue($state->valid, 'A vendor outage inside the signed grace period is not a licence problem.');
+    }
+
+    public function testALeaseFieldThatCannotBeReadFailsClosed(): void
+    {
+        self::assertSame(
+            EditionState::MALFORMED,
+            $this->resolver()->evaluate($this->factory->record(['license_grace_until' => 'soon']))->reason,
+        );
+    }
+
+    public function testTheRefreshDeadlineIsTakenFromInsideTheSignature(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        self::assertNull($resolver->refreshDueAt(), 'Nothing stored, so there is nothing to ask about.');
+
+        $store->replace($this->factory->record(['license_verified_at' => 1_784_880_547]), null, static fn (): bool => true);
+        $resolver->reset();
+
+        self::assertSame(1_784_880_547 + 86400, $resolver->refreshDueAt());
+    }
+
+    public function testASignedRefreshDeadlineOverridesTheOrdinaryInterval(): void
+    {
+        $store    = new EditionRecordStore($this->projectDir);
+        $resolver = $this->resolver(store: $store);
+
+        $store->replace(
+            $this->factory->record(['license_refresh_required_at' => 1_800_000_000]),
+            null,
+            static fn (): bool => true,
+        );
+
+        self::assertSame(1_800_000_000, $resolver->refreshDueAt());
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

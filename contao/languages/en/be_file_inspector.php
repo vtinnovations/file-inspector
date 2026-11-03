@@ -32,6 +32,10 @@ $L['landing_desc']              = 'Scan the upload directory and compare every f
 $L['mode_pill_fast']            = 'Recommended';
 $L['mode_pill_slow']            = 'Thorough';
 $L['mode_pill_pro']             = '🔒 Pro';
+$L['mode_normal_label']           = 'Normal Scan';
+$L['mode_deep_label']             = 'Deep Scan';
+$L['mode_normal_desc']            = 'Checks file fields, page content, templates, your own code, stylesheets and every other database field that names a file. Fast and safe for large sites.';
+$L['mode_deep_desc']              = 'Also scans PHP, Twig, JS, CSS and other source files, including dynamic references. Slower but finds more.';
 $L['btn_start_scan']            = '▶ Start Scan';
 $L['sync_scanning']             = 'Scanning your files…';
 
@@ -52,7 +56,7 @@ $L['info_intro']                = 'The File Inspector uses <strong>static analys
 $L['info_status_referenced']    = 'Referenced';
 $L['info_status_referenced_desc'] = 'At least one confirmed reference was found: a DCA file-picker field, an insert tag, an HTML attribute, a CSS <code>url()</code> or <code>@import</code>, or a literal path in a source file. These files should <strong>not</strong> be deleted.';
 $L['info_status_uncertain']     = 'Uncertain';
-$L['info_status_uncertain_desc'] = 'No confirmed reference was found, but the filename (or a partial path) appears in source code in a <strong>dynamic or ambiguous</strong> context that cannot be resolved statically. Review manually before taking action.';
+$L['info_status_uncertain_desc'] = 'No confirmed reference was found, but there are signs the file may still be in use — for example its name appears in source code in a <strong>dynamic or ambiguous</strong> context, or it is a stylesheet (or a font or image a stylesheet loads) that could be included in a way the scanner cannot see. Click <em>Details</em> for the exact reason and review manually before taking action.';
 $L['info_status_no_refs']       = 'No References Found';
 $L['info_status_no_refs_desc']  = 'No reference of any kind was detected. These are the primary candidates for cleanup — but a final manual review is always recommended before removing them.';
 $L['info_cannot_detect']        = '<strong>The scanner cannot detect:</strong>';
@@ -93,7 +97,7 @@ $L['btn_delete_ellipsis']       = '🗑 Delete';
 
 // ─── Uncertain warning box ────────────────────────────────────────────────
 $L['warning_uncertain_label']   = 'UNCERTAIN';
-$L['warning_uncertain_rest']    = 'file(s) in your selection. These appear in source code dynamically — deleting them may break your application.';
+$L['warning_uncertain_rest']    = 'file(s) in your selection. These may still be in use in a way the scanner cannot confirm — deleting them may break your site.';
 
 // ─── Table headers ────────────────────────────────────────────────────────
 $L['th_toggle_all']             = 'Toggle all';
@@ -105,6 +109,7 @@ $L['th_status']                 = 'Status';
 // ─── Results section & report docket ───────────────────────────────────────
 $L['results_section_title']     = 'Findings';
 $L['results_section_of']        = 'files';
+$L['results_show_all']          = 'Show all %s files (%s more)';
 $L['cb_select_file']            = 'Select %s';
 $L['docket_eyebrow']            = 'File Inspector — Scan Report';
 $L['docket_scan_label']         = 'Scan';
@@ -123,7 +128,7 @@ $L['rsn_capped']                = '⋯ capped at %d reasons';
 
 // ─── Results legend ───────────────────────────────────────────────────────
 $L['legend_referenced']         = 'Confirmed reference found — do not delete.';
-$L['legend_uncertain']          = 'Appears in source code dynamically — review before deleting.';
+$L['legend_uncertain']          = 'Possibly in use, but not confirmed — see Details, review before deleting.';
 $L['legend_no_refs']            = 'No reference detected — safe deletion candidate.';
 
 // ─── About / limitations panel (results page) ────────────────────────────
@@ -213,12 +218,15 @@ $L['msg_some_excluded']             = '%d selected item(s) were skipped (over th
 $L['msg_files_deleted']             = '%d file(s) (%s) moved to the recycle bin.';
 $L['msg_files_deleted_export']      = '%d file(s) (%s) moved to the recycle bin. An export ZIP was downloaded before deletion.';
 $L['msg_files_delete_failed']       = '%d file(s) could not be deleted. Check the deletion log at var/log/file_inspector/deletions.log for details.';
+$L['msg_in_use_kept']               = '%d selected file(s) were not deleted because they are in use now: %s. Run a new scan to see the current state.';
+$L['msg_in_use_more']               = '… and %d more';
 $L['msg_minify_no_selection']       = 'No files selected. Nothing was minified.';
 $L['msg_minify_no_valid']           = 'No valid CSS/JS files remained in the selection (they may have already been removed).';
 $L['msg_minify_some_excluded']      = '%d selected item(s) were skipped (not a CSS/JS file, outside the upload directory, over the batch limit, or already gone).';
 $L['msg_minify_done']               = '%d file(s) minified, saving %s.';
 $L['msg_minify_skipped']            = '%d file(s) were already minimal and left unchanged.';
 $L['msg_minify_some_failed']        = '%d file(s) could not be minified. Check var/log/file_inspector/minify.log for details.';
+$L['msg_minify_broken']             = '%s was not minified because it looks broken (%s). Fix the file, then try again.';
 $L['msg_images_no_selection']       = 'No files selected. Nothing was converted.';
 $L['msg_images_no_target']          = 'Please choose a target format.';
 $L['msg_images_no_valid']           = 'No valid image files remained in the selection (they may already be in the target format, already gone, or outside the upload directory).';
@@ -240,13 +248,12 @@ $L['msg_scan_tick_failed']          = 'The scan failed unexpectedly; please try 
 
 // ─── Ignore-rule validation errors ────────────────────────────────────────────
 $L['val_path_traversal']            = 'Path traversal not allowed';
-$L['val_no_leading_slash']          = 'Must not start with /';
-$L['val_null_byte']                 = 'Invalid character (null byte)';
-$L['val_folder_too_long']           = 'Too long (max 128 characters)';
-$L['val_folder_chars']              = 'Invalid characters — allowed: letters, digits, -, _, ., *, ?, [, ]';
+$L['val_folder_too_long']           = 'Too long (max %d characters)';
 $L['val_ext_empty']                 = 'Extension cannot be empty';
-$L['val_ext_too_long']              = 'Too long (max 20 characters)';
-$L['val_ext_chars']                 = 'Invalid characters — allowed: letters, digits, -, _, *, ?';
+$L['val_ext_too_long']              = 'Too long (max %d characters)';
+$L['val_folder_empty']              = 'Folder cannot be empty';
+$L['val_control_char']              = 'Invalid character (control character)';
+$L['val_ext_chars']                 = 'Invalid characters — allowed: letters, digits, -, _, *, ?, [ ] and dots between parts (e.g. tar.gz)';
 
 // ─── Scan Detail page ─────────────────────────────────────────────────────
 $L['detail_title']              = 'Scan #%d';
@@ -262,7 +269,7 @@ $L['detail_stat_total_sub']     = 'scanned in upload dir';
 $L['detail_stat_referenced']    = 'Referenced';
 $L['detail_stat_referenced_sub'] = 'confirmed references found';
 $L['detail_stat_uncertain']     = 'Uncertain';
-$L['detail_stat_uncertain_sub'] = 'dynamic/ambiguous references';
+$L['detail_stat_uncertain_sub'] = 'possible references — review first';
 $L['detail_stat_no_refs']       = 'No References Found';
 $L['detail_stat_no_refs_sub']   = 'candidates for review';
 $L['detail_stat_savings']       = 'Potential Savings';
@@ -338,6 +345,8 @@ $L['ev_kind_html_attribute']  = 'Linked or embedded in page content';
 $L['ev_kind_css_url']         = 'Referenced from a stylesheet';
 $L['ev_kind_css_import']      = 'Imported by a stylesheet';
 $L['ev_kind_bare_path']       = 'Mentioned by its file path';
+$L['ev_kind_db_path']         = 'Stored as a file path in a database field';
+$L['ev_kind_db_uuid']         = 'Stored by its UUID in a database field';
 $L['ev_kind_default']         = 'Reference found';
 $L['ev_kind_in_source']       = '%s (in a template / source file)';
 
@@ -415,8 +424,8 @@ $L['settings_empty_ext_notice']  = 'No entries — all file types will be scanne
 $L['settings_add_folder']        = 'Add folder name or pattern…';
 $L['settings_add_ext']           = 'Add extension (without dot)…';
 $L['settings_add_btn']           = '+ Add';
-$L['settings_folders_desc']      = 'One folder name per entry, matched against the first segment of the upload-relative path (e.g., <code>archive</code> skips <code>files/archive/**</code>). Supports wildcard patterns.';
-$L['settings_extns_desc']        = 'Enter extensions <strong>without</strong> a leading dot (e.g., <code>php</code>, not <code>.php</code>). Supports wildcard patterns like <code>ph*</code>.';
+$L['settings_folders_desc']      = 'One folder per entry, case-insensitive. A plain name such as <code>archive</code> or <code>old stuff</code> skips every folder with that name, at any depth (<code>files/archive/**</code>, <code>files/2024/Archive/**</code>). A path such as <code>Bilder/Archiv</code> skips exactly that folder below <code>files/</code>. Wildcards <code>*</code>, <code>?</code> and <code>[…]</code> work per folder name.';
+$L['settings_extns_desc']        = 'Enter extensions <strong>without</strong> a leading dot (e.g., <code>php</code>, not <code>.php</code>); case does not matter. Double extensions such as <code>tar.gz</code> work, and so do wildcards like <code>ph*</code>.';
 $L['settings_wildcard_hint']     = '<strong>Wildcard patterns</strong> are supported: <code>*</code> matches any sequence of characters, <code>?</code> matches a single character, <code>[abc]</code> matches a character class. Regex patterns are not yet supported.';
 $L['settings_wc_star']           = 'any suffix';
 $L['settings_wc_star2']          = 'contains word';
@@ -468,7 +477,7 @@ $L['usage_summary_capped']        = 'The scanner records up to %s examples per f
 $L['usage_db_record']             = 'Record';
 $L['usage_db_table']              = 'Table';
 $L['usage_db_title']              = 'Title';
-$L['usage_db_edit']               = '✎ Edit';
+$L['usage_db_edit']               = '✎ Edit ↗';
 $L['usage_db_edit_hint']          = 'Opens in a new tab';
 $L['usage_edit_link_label']       = 'Edit (opens in a new tab)';
 $L['usage_db_none']               = 'No database references for this file.';
@@ -573,13 +582,14 @@ $L['bin_bytes_missing']         = 'file data missing';
 $L['bin_status_referenced']     = 'was referenced';
 $L['bin_status_uncertain']      = 'uncertain';
 $L['bin_status_unreferenced']   = 'no references';
+$L['bin_status_replaced']       = 'replaced by a restore';
 $L['bin_empty_confirm']         = 'Permanently delete ALL files in the bin? This cannot be undone.';
 $L['bin_delete_confirm']        = 'Permanently delete the selected files? This cannot be undone.';
 $L['bin_delete_one_confirm']    = 'Permanently delete this file? This cannot be undone.';
 
 // ─── Restore conflict resolution ───────────────────────────────────────────
 $L['cf_page_title']             = 'Resolve restore conflicts';
-$L['cf_intro']                  = '%d of the selected files already exist at their original location. Choose whether to replace what is there now or skip the restore. Non-conflicting files will be restored either way.';
+$L['cf_intro']                  = '%d of the selected files already exist at their original location. Choose whether to replace what is there now or skip the restore. Non-conflicting files will be restored either way. A replaced file is moved to the recycle bin, so you can still get it back.';
 $L['cf_apply_all']              = 'Apply to all:';
 $L['cf_replace_all']            = 'Replace all';
 $L['cf_skip_all']               = 'Skip all';
@@ -596,3 +606,68 @@ $L['msg_restore_failed_generic'] = 'The restore could not be completed.';
 $L['msg_bin_deleted']           = '%d file(s) permanently deleted from the bin.';
 $L['msg_bin_emptied']           = 'Bin emptied — %d file(s) permanently deleted.';
 $L['msg_bin_delete_failed']     = 'The files could not be removed from the bin.';
+
+// ─── Async delete / restore progress ─────────────────────────────────────────
+$L['msg_delete_tick_failed']      = 'The delete operation failed unexpectedly; please try again.';
+$L['msg_restore_tick_failed']     = 'The restore operation failed unexpectedly; please try again.';
+
+// ─── Delete / restore progress overlay ──────────────────────────────────────
+$L['delete_phase_validating']     = 'Validating selection';
+$L['delete_phase_deleting']       = 'Moving files to recycle bin';
+$L['delete_phase_complete']       = 'Complete';
+$L['delete_phase_failed']         = 'Failed';
+$L['delete_phase_of']             = 'Step %d of %d';
+$L['delete_items_of']             = '%s of %s files';
+$L['delete_completed']            = 'Done — %d file(s) moved to bin';
+$L['delete_redirect']             = 'Running a fresh scan…';
+$L['delete_error']                = 'Delete error';
+$L['delete_btn_cancel']           = 'Cancel';
+$L['delete_confirm']              = 'Move %s (%s) to the bin?';
+$L['delete_confirm_note']         = 'Files in the bin can be restored at any time.';
+$L['delete_confirm_btn']          = 'Move to bin';
+
+// ─── Recycle bin restore overlay ────────────────────────────────────────────
+$L['restore_phase_restoring']     = 'Restoring files';
+$L['restore_phase_complete']      = 'Complete';
+$L['restore_phase_failed']        = 'Failed';
+$L['bin_restore_cancel']          = 'Cancel';
+$L['bin_restore_error']           = 'Restore error';
+$L['bin_reloading']               = 'Reloading…';
+
+// ─── Async progress: browser-side messages ───────────────────────────────────
+$L['js_network_error']            = 'Network error';
+$L['js_max_vars_delete']          = "You selected {count} files, but this server can process at most ~{limit} per request (PHP max_input_vars = {max}).\n\nOnly the first ~{limit} files will be deleted. To process all files, work in smaller batches or ask your administrator to raise max_input_vars in php.ini.\n\nContinue?";
+$L['js_max_vars_restore']         = "You selected {count} files, but this server can process at most ~{limit} per request (PHP max_input_vars = {max}).\n\nOnly the first ~{limit} files will be restored. To process all files, work in smaller batches or ask your administrator to raise max_input_vars in php.ini.\n\nContinue?";
+
+// ─── Async progress: server responses ────────────────────────────────────────
+$L['ajax_unknown_action']         = 'Unknown action';
+$L['ajax_method_not_allowed']     = 'Method Not Allowed';
+$L['ajax_missing_job']            = 'Missing job parameter';
+$L['ajax_missing_parameters']     = 'Missing parameters';
+$L['ajax_no_files_selected']      = 'No files selected.';
+$L['ajax_scan_or_file_not_found'] = 'Scan or file not found';
+$L['ajax_job_not_found']          = 'Job not found or expired';
+$L['ajax_scan_in_progress']       = 'A scan is already in progress.';
+$L['ajax_scan_status_failed']     = 'Could not check scan status; please reload the page.';
+$L['ajax_scan_lock_failed']       = 'Could not acquire scan lock; please try again.';
+$L['ajax_scan_start_failed']      = 'Could not start the scan; please try again.';
+$L['ajax_scan_resume_failed']     = 'Could not resume the scan; please try again.';
+$L['ajax_scan_cancel_failed']     = 'Could not cancel the scan; please try again.';
+$L['ajax_delete_in_progress']     = 'A delete operation is already in progress.';
+$L['ajax_delete_job_not_found']   = 'Delete job not found or expired';
+$L['ajax_delete_status_failed']   = 'Could not check delete status; please reload the page.';
+$L['ajax_delete_lock_failed']     = 'Could not acquire delete lock; please try again.';
+$L['ajax_delete_start_failed']    = 'Could not start the delete operation; please try again.';
+$L['ajax_delete_resume_failed']   = 'Could not resume the delete operation; please try again.';
+$L['ajax_delete_cancel_failed']   = 'Could not cancel the delete operation; please try again.';
+$L['ajax_restore_in_progress']    = 'A restore operation is already in progress.';
+$L['ajax_restore_job_not_found']  = 'Restore job not found or expired';
+$L['ajax_restore_status_failed']  = 'Could not check restore status; please reload the page.';
+$L['ajax_restore_lock_failed']    = 'Could not acquire restore lock; please try again.';
+$L['ajax_restore_start_failed']   = 'Could not start the restore operation; please try again.';
+$L['ajax_restore_resume_failed']  = 'Could not resume the restore operation; please try again.';
+$L['ajax_restore_cancel_failed']  = 'Could not cancel the restore operation; please try again.';
+
+// ─── Uncertainty reasons: stylesheets nothing references ────────────────────
+$L['rsn_unreferenced_stylesheet']       = 'Nothing references this stylesheet, so it may be unused. It could still be loaded in a way File Inspector cannot detect (for example from a bundle). Check before deleting.';
+$L['rsn_via_unreferenced_stylesheet']   = 'Only used by the stylesheet "%s", which nothing references. If that stylesheet is unused, this file is too.';

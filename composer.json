@@ -2,7 +2,7 @@
     "name": "vtinnovations/file-inspector",
     "type": "contao-bundle",
     "license": "LGPL-3.0-or-later",
-    "description": "File cleanup and management utility.",
+    "description": "File Inspector Bundle.",
     "homepage": "https://www.v-t.one",
     "keywords": [
         "contao",
@@ -13,7 +13,6 @@
         "ui",
         "ux"
     ],
-    "version": "1.0.0",
     "authors": [
         {
             "name": "V&T Innovations Team"

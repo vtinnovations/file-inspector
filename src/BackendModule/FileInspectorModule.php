@@ -30,21 +30,26 @@ use Vtinnovations\FileInspector\Dto\ScanMetadata;
 use Vtinnovations\FileInspector\Dto\ScanResult;
 use Vtinnovations\FileInspector\Dto\UncertaintyReason;
 use Vtinnovations\FileInspector\Enum\ScanMode;
+use Vtinnovations\FileInspector\Job\DeleteJob;
+use Vtinnovations\FileInspector\Job\DeleteJobRunner;
+use Vtinnovations\FileInspector\Job\DeleteJobStore;
+use Vtinnovations\FileInspector\Job\RestoreJob;
+use Vtinnovations\FileInspector\Job\RestoreJobRunner;
+use Vtinnovations\FileInspector\Job\RestoreJobStore;
 use Vtinnovations\FileInspector\Job\ScanJob;
 use Vtinnovations\FileInspector\Job\ScanJobRunner;
 use Vtinnovations\FileInspector\Job\ScanJobStore;
-use Vtinnovations\FileInspector\Repository\EditionNotes;
 use Vtinnovations\FileInspector\Repository\ScanRepository;
 use Vtinnovations\FileInspector\Service\BinStore;
 use Vtinnovations\FileInspector\Service\ExportStore;
 use Vtinnovations\FileInspector\Service\CleanupService;
 use Vtinnovations\FileInspector\Service\EditionRegistrar;
-use Vtinnovations\FileInspector\Service\EditionResolver;
 use Vtinnovations\FileInspector\Service\EntitlementDeniedException;
 use Vtinnovations\FileInspector\Service\EntitlementPolicy;
 use Vtinnovations\FileInspector\Service\FileUsageExplorer;
 use Vtinnovations\FileInspector\Service\IgnoreRules;
 use Vtinnovations\FileInspector\Service\ImageOptimizationService;
+use Vtinnovations\FileInspector\Service\InUseGuard;
 use Vtinnovations\FileInspector\Service\MinifyBackupStore;
 use Vtinnovations\FileInspector\Service\MinifyService;
 use Vtinnovations\FileInspector\Service\SessionEntryNotice;
@@ -514,8 +519,22 @@ class FileInspectorModule extends BackendModule
         }
 
         // Async scanning and progress tracking are Pro; the evidence viewer is free.
+        // Async delete operations are gated by CLEANUP (same as the synchronous delete path).
         if ('' !== $ajax) {
-            return \in_array($ajax, ['status', 'start', 'tick', 'cancel'], true) ? EntitlementPolicy::BACKGROUND : null;
+            if (\in_array($ajax, ['status', 'start', 'tick', 'cancel'], true)) {
+                return EntitlementPolicy::BACKGROUND;
+            }
+
+            if (\in_array($ajax, ['delete_start', 'delete_tick', 'delete_cancel', 'delete_status'], true)) {
+                return EntitlementPolicy::CLEANUP;
+            }
+
+            // Restore from bin is deliberately ungated — matches the synchronous restore path.
+            if (\in_array($ajax, ['restore_start', 'restore_tick', 'restore_cancel', 'restore_status'], true)) {
+                return null;
+            }
+
+            return null;
         }
 
         // Export & Delete archive download is part of the cleanup workflow.
@@ -616,23 +635,19 @@ class FileInspectorModule extends BackendModule
     }
 
     /**
-     * Runs the 24-hour background refresh; never blocks the page on failure.
+     * Re-checks the record in the background when its own signed deadline says it is due; never
+     * blocks the page on failure.
      *
-     * Only refreshes an installation that has already verified once — a stale mark is what shows
-     * that. Nothing here decides entitlement: the signed record does.
+     * Whether it is due, and how often, is the registrar's decision — taken from the signature, not
+     * from anything on this installation. This is only one of the two places that ask: the cron job
+     * asks as well, so an installation nobody opens this module on is still re-checked.
      */
     private function refreshInBackground(object $container): void
     {
         try {
-            /** @var EditionNotes $notes */
-            $notes = $container->get(EditionNotes::class);
-
-            if (!$notes->isStale(86400) || '' === $container->get(EditionResolver::class)->authenticatedKey()) {
-                return;
+            if ($container->get(EditionRegistrar::class)->refreshIfDue()) {
+                $container->get(EntitlementPolicy::class)->reset();
             }
-
-            $container->get(EditionRegistrar::class)->refresh();
-            $container->get(EntitlementPolicy::class)->reset();
         } catch (\Throwable) {
             // Best-effort: a re-check failure must not break the backend page.
         }
@@ -643,12 +658,20 @@ class FileInspectorModule extends BackendModule
     private function handleAjax(object $container, string $action): void
     {
         match ($action) {
-            'status'   => $this->handleAjaxStatus($container),
-            'start'    => $this->handleAjaxStart($container),
-            'tick'     => $this->handleAjaxTick($container),
-            'cancel'   => $this->handleAjaxCancel($container),
-            'evidence' => $this->handleAjaxEvidence($container),
-            default    => $this->sendAjaxError(400, 'Unknown action'),
+            'status'        => $this->handleAjaxStatus($container),
+            'start'         => $this->handleAjaxStart($container),
+            'tick'          => $this->handleAjaxTick($container),
+            'cancel'        => $this->handleAjaxCancel($container),
+            'evidence'      => $this->handleAjaxEvidence($container),
+            'delete_start'   => $this->handleAjaxDeleteStart($container),
+            'delete_tick'    => $this->handleAjaxDeleteTick($container),
+            'delete_cancel'  => $this->handleAjaxDeleteCancel($container),
+            'delete_status'  => $this->handleAjaxDeleteStatus($container),
+            'restore_start'  => $this->handleAjaxRestoreStart($container),
+            'restore_tick'   => $this->handleAjaxRestoreTick($container),
+            'restore_cancel' => $this->handleAjaxRestoreCancel($container),
+            'restore_status' => $this->handleAjaxRestoreStatus($container),
+            default          => $this->sendAjaxError(400, $this->uffLang('ajax_unknown_action', 'Unknown action')),
         };
     }
 
@@ -684,7 +707,7 @@ class FileInspectorModule extends BackendModule
             ));
         } catch (\Throwable $e) {
             $this->logInternalError($e, 'ajax status');
-            $this->sendAjaxError(500, 'Could not check scan status; please reload the page.');
+            $this->sendAjaxError(500, $this->uffLang('ajax_scan_status_failed', 'Could not check scan status; please reload the page.'));
         }
     }
 
@@ -695,12 +718,12 @@ class FileInspectorModule extends BackendModule
     private function handleAjaxStart(object $container): void
     {
         if (!$this->isPost()) {
-            $this->sendAjaxError(405, 'Method Not Allowed');
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
             return;
         }
 
         if (!$this->isValidRequestToken()) {
-            $this->sendAjaxError(403, 'Invalid request token');
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
             return;
         }
 
@@ -720,7 +743,7 @@ class FileInspectorModule extends BackendModule
 
                 if (null !== $existing && !$existing->isComplete() && !$existing->isFailed()) {
                     $this->sendAjaxResponse(array_merge(
-                        ['status' => 'conflict', 'jobId' => $runningId, 'message' => 'A scan is already in progress.'],
+                        ['status' => 'conflict', 'jobId' => $runningId, 'message' => $this->uffLang('ajax_scan_in_progress', 'A scan is already in progress.')],
                         $this->jobToProgressData($existing),
                     ));
                     return;
@@ -732,7 +755,7 @@ class FileInspectorModule extends BackendModule
             $job = $store->create($mode, $operator);
 
             if (!$store->acquireLock($job->id)) {
-                $this->sendAjaxError(409, 'Could not acquire scan lock; please try again.');
+                $this->sendAjaxError(409, $this->uffLang('ajax_scan_lock_failed', 'Could not acquire scan lock; please try again.'));
                 return;
             }
 
@@ -745,7 +768,7 @@ class FileInspectorModule extends BackendModule
             ]);
         } catch (\Throwable $e) {
             $this->logInternalError($e, 'ajax start');
-            $this->sendAjaxError(500, 'Could not start the scan; please try again.');
+            $this->sendAjaxError(500, $this->uffLang('ajax_scan_start_failed', 'Could not start the scan; please try again.'));
         }
     }
 
@@ -761,7 +784,7 @@ class FileInspectorModule extends BackendModule
         $jobId = (string) Input::get('job');
 
         if ('' === $jobId) {
-            $this->sendAjaxError(400, 'Missing job parameter');
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
             return;
         }
 
@@ -771,12 +794,12 @@ class FileInspectorModule extends BackendModule
             $job   = $store->load($jobId);
         } catch (\Throwable $e) {
             $this->logInternalError($e, 'ajax tick (load job)');
-            $this->sendAjaxError(500, 'Could not resume the scan; please try again.');
+            $this->sendAjaxError(500, $this->uffLang('ajax_scan_resume_failed', 'Could not resume the scan; please try again.'));
             return;
         }
 
         if (null === $job) {
-            $this->sendAjaxError(404, 'Job not found or expired');
+            $this->sendAjaxError(404, $this->uffLang('ajax_job_not_found', 'Job not found or expired'));
             return;
         }
 
@@ -818,19 +841,19 @@ class FileInspectorModule extends BackendModule
     private function handleAjaxCancel(object $container): void
     {
         if (!$this->isPost()) {
-            $this->sendAjaxError(405, 'Method Not Allowed');
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
             return;
         }
 
         if (!$this->isValidRequestToken()) {
-            $this->sendAjaxError(403, 'Invalid request token');
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
             return;
         }
 
         $jobId = (string) ($_POST['job'] ?? '');
 
         if ('' === $jobId) {
-            $this->sendAjaxError(400, 'Missing job parameter');
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
             return;
         }
 
@@ -842,8 +865,503 @@ class FileInspectorModule extends BackendModule
             $this->sendAjaxResponse(['status' => 'cancelled']);
         } catch (\Throwable $e) {
             $this->logInternalError($e, 'ajax cancel');
-            $this->sendAjaxError(500, 'Could not cancel the scan; please try again.');
+            $this->sendAjaxError(500, $this->uffLang('ajax_scan_cancel_failed', 'Could not cancel the scan; please try again.'));
         }
+    }
+
+    // ── AJAX: async delete ─────────────────────────────────────────────────
+
+    /**
+     * POST ?fi_ajax=delete_start — receive the file selection, allocate a new
+     * delete job, acquire the lock, and return the job ID.
+     */
+    private function handleAjaxDeleteStart(object $container): void
+    {
+        if (!$this->isPost()) {
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
+            return;
+        }
+
+        if (!$this->isValidRequestToken()) {
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
+            return;
+        }
+
+        $rawSelection = $this->readRawSelection();
+
+        if ([] === $rawSelection) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_no_files_selected', 'No files selected.'));
+            return;
+        }
+
+        $operator = $this->resolveOperatorName();
+        $scanMode = $this->readScanMode();
+
+        try {
+            /** @var DeleteJobStore $store */
+            $store = $container->get(DeleteJobStore::class);
+            $store->purgeStale();
+
+            // Reject if another delete is already active.
+            $runningId = $store->getRunningJobId();
+
+            if (null !== $runningId) {
+                $existing = $store->load($runningId);
+
+                if (null !== $existing && !$existing->isComplete() && !$existing->isFailed()) {
+                    $this->sendAjaxResponse([
+                        'status'  => 'conflict',
+                        'message' => $this->uffLang('ajax_delete_in_progress', 'A delete operation is already in progress.'),
+                    ]);
+                    return;
+                }
+
+                $store->releaseLock($runningId);
+            }
+
+            $job = $store->create($operator, $scanMode);
+            $job->rawSelection = $rawSelection;
+
+            if (!$store->acquireLock($job->id)) {
+                $this->sendAjaxError(409, $this->uffLang('ajax_delete_lock_failed', 'Could not acquire delete lock; please try again.'));
+                return;
+            }
+
+            $store->save($job);
+
+            $this->sendAjaxResponse([
+                'status' => 'started',
+                'jobId'  => $job->id,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax delete_start');
+            $this->sendAjaxError(500, $this->uffLang('ajax_delete_start_failed', 'Could not start the delete operation; please try again.'));
+        }
+    }
+
+    /**
+     * GET ?fi_ajax=delete_tick&job=ID — advance one batch of the delete job
+     * and return updated progress data.
+     */
+    private function handleAjaxDeleteTick(object $container): void
+    {
+        $jobId = (string) Input::get('job');
+
+        if ('' === $jobId) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
+            return;
+        }
+
+        try {
+            /** @var DeleteJobStore $store */
+            $store = $container->get(DeleteJobStore::class);
+            $job   = $store->load($jobId);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax delete_tick (load job)');
+            $this->sendAjaxError(500, $this->uffLang('ajax_delete_resume_failed', 'Could not resume the delete operation; please try again.'));
+            return;
+        }
+
+        if (null === $job) {
+            $this->sendAjaxError(404, $this->uffLang('ajax_delete_job_not_found', 'Delete job not found or expired'));
+            return;
+        }
+
+        if ($job->isComplete() || $job->isFailed()) {
+            $store->releaseLock($jobId);
+            $this->sendAjaxResponse($this->deleteJobToProgressData($job));
+            return;
+        }
+
+        try {
+            /** @var DeleteJobRunner $runner */
+            $runner = $container->get(DeleteJobRunner::class);
+            $job    = $runner->tick($job);
+            $store->save($job);
+
+            // Shown on the fresh results page the browser goes to next.
+            if ($job->isComplete()) {
+                $this->reportFilesInUse($job->inUse);
+            }
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax delete_tick');
+            $job->phase = 'failed';
+            $job->error = $this->uffLang('msg_delete_tick_failed', 'The delete operation failed unexpectedly; please try again.');
+
+            try {
+                $store->save($job);
+            } catch (\Throwable) {
+                // Cannot save error state — continue to release lock anyway.
+            }
+        }
+
+        if ($job->isComplete() || $job->isFailed()) {
+            $store->releaseLock($jobId);
+        }
+
+        $this->sendAjaxResponse($this->deleteJobToProgressData($job));
+    }
+
+    /**
+     * Tell the operator which selected files were kept because they are referenced now.
+     *
+     * @param array<string, string> $inUse path => where it is used
+     */
+    private function reportFilesInUse(array $inUse): void
+    {
+        if ([] === $inUse) {
+            return;
+        }
+
+        $shown = [];
+        foreach (\array_slice($inUse, 0, 5, true) as $path => $where) {
+            $shown[] = htmlspecialchars($path . ' (' . $where . ')');
+        }
+
+        if (\count($inUse) > 5) {
+            $shown[] = sprintf($this->uffLang('msg_in_use_more', '… and %d more'), \count($inUse) - 5);
+        }
+
+        Message::addInfo(sprintf(
+            $this->uffLang('msg_in_use_kept', '%d selected file(s) were not deleted because they are in use now: %s. Run a new scan to see the current state.'),
+            \count($inUse),
+            implode(', ', $shown),
+        ));
+    }
+
+    /**
+     * POST ?fi_ajax=delete_cancel — abort a running delete job.
+     */
+    private function handleAjaxDeleteCancel(object $container): void
+    {
+        if (!$this->isPost()) {
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
+            return;
+        }
+
+        if (!$this->isValidRequestToken()) {
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
+            return;
+        }
+
+        $jobId = (string) ($_POST['job'] ?? '');
+
+        if ('' === $jobId) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
+            return;
+        }
+
+        try {
+            /** @var DeleteJobStore $store */
+            $store = $container->get(DeleteJobStore::class);
+            $store->delete($jobId);
+
+            $this->sendAjaxResponse(['status' => 'cancelled']);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax delete_cancel');
+            $this->sendAjaxError(500, $this->uffLang('ajax_delete_cancel_failed', 'Could not cancel the delete operation; please try again.'));
+        }
+    }
+
+    /**
+     * GET ?fi_ajax=delete_status — check whether a delete is currently in progress.
+     */
+    private function handleAjaxDeleteStatus(object $container): void
+    {
+        try {
+            /** @var DeleteJobStore $store */
+            $store     = $container->get(DeleteJobStore::class);
+            $runningId = $store->getRunningJobId();
+
+            if (null === $runningId) {
+                $this->sendAjaxResponse(['status' => 'idle']);
+                return;
+            }
+
+            $job = $store->load($runningId);
+
+            if (null === $job || $job->isComplete() || $job->isFailed()) {
+                if (null !== $job) {
+                    $store->releaseLock($runningId);
+                }
+                $this->sendAjaxResponse(['status' => 'idle']);
+                return;
+            }
+
+            $this->sendAjaxResponse(array_merge(
+                ['status' => 'running', 'jobId' => $runningId],
+                $this->deleteJobToProgressData($job),
+            ));
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax delete_status');
+            $this->sendAjaxError(500, $this->uffLang('ajax_delete_status_failed', 'Could not check delete status; please reload the page.'));
+        }
+    }
+
+    /**
+     * Build the JSON progress payload for a DeleteJob (mirrors jobToProgressData).
+     *
+     * @return array<string, mixed>
+     */
+    private function deleteJobToProgressData(DeleteJob $job): array
+    {
+        $status = $job->isComplete() ? 'complete' : ($job->isFailed() ? 'failed' : 'running');
+
+        return [
+            'status'          => $status,
+            'phase'           => $job->phaseKey(),
+            'phaseLabel'      => $this->uffLang('delete_phase_' . $job->phase, $job->phaseLabel()),
+            'phaseNumber'     => $job->phaseNumber(),
+            'totalPhases'     => $job->totalPhases(),
+            'processedItems'  => $job->processedItems,
+            'totalItems'      => $job->totalItems,
+            'progressPercent' => round($job->progressPercent(), 1),
+            'deletedCount'    => $job->deletedCount,
+            'failedCount'     => $job->failedCount,
+            'bytesFreed'      => $job->bytesFreed,
+            'scanMode'        => $job->scanMode,
+            'error'           => $job->error,
+        ];
+    }
+
+    // ── Restore AJAX handlers ─────────────────────────────────────────────────
+
+    /**
+     * POST ?fi_ajax=restore_start — receive the bin entry IDs, detect conflicts,
+     * allocate a new restore job, acquire the lock, and return the job ID.
+     *
+     * If conflicts are detected, the response carries them so the JS can fall
+     * back to the synchronous conflict-resolution form.
+     */
+    private function handleAjaxRestoreStart(object $container): void
+    {
+        if (!$this->isPost()) {
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
+            return;
+        }
+
+        if (!$this->isValidRequestToken()) {
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
+            return;
+        }
+
+        $ids = $this->readBinIds();
+
+        if ([] === $ids) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_no_files_selected', 'No files selected.'));
+            return;
+        }
+
+        $operator = $this->resolveOperatorName();
+
+        try {
+            /** @var BinStore $bin */
+            $bin = $container->get(BinStore::class);
+
+            // Conflict detection runs synchronously — it is a fast DB query.
+            $conflicts = $bin->detectConflicts($ids);
+
+            if ([] !== $conflicts) {
+                // Fall back to the synchronous conflict-resolution flow.
+                $this->sendAjaxResponse([
+                    'status'    => 'conflicts',
+                    'conflicts' => \count($conflicts),
+                ]);
+                return;
+            }
+
+            /** @var RestoreJobStore $store */
+            $store = $container->get(RestoreJobStore::class);
+            $store->purgeStale();
+
+            // Reject if another restore is already active.
+            $runningId = $store->getRunningJobId();
+
+            if (null !== $runningId) {
+                $existing = $store->load($runningId);
+
+                if (null !== $existing && !$existing->isComplete() && !$existing->isFailed()) {
+                    $this->sendAjaxResponse([
+                        'status'  => 'conflict',
+                        'message' => $this->uffLang('ajax_restore_in_progress', 'A restore operation is already in progress.'),
+                    ]);
+                    return;
+                }
+
+                $store->releaseLock($runningId);
+            }
+
+            $job = $store->create($operator);
+            $job->ids        = $ids;
+            $job->totalItems = \count($ids);
+
+            if (!$store->acquireLock($job->id)) {
+                $this->sendAjaxError(409, $this->uffLang('ajax_restore_lock_failed', 'Could not acquire restore lock; please try again.'));
+                return;
+            }
+
+            $store->save($job);
+
+            $this->sendAjaxResponse([
+                'status' => 'started',
+                'jobId'  => $job->id,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax restore_start');
+            $this->sendAjaxError(500, $this->uffLang('ajax_restore_start_failed', 'Could not start the restore operation; please try again.'));
+        }
+    }
+
+    /**
+     * GET ?fi_ajax=restore_tick&job=ID — advance one batch of the restore job
+     * and return updated progress data.
+     */
+    private function handleAjaxRestoreTick(object $container): void
+    {
+        $jobId = (string) Input::get('job');
+
+        if ('' === $jobId) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
+            return;
+        }
+
+        try {
+            /** @var RestoreJobStore $store */
+            $store = $container->get(RestoreJobStore::class);
+            $job   = $store->load($jobId);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax restore_tick (load job)');
+            $this->sendAjaxError(500, $this->uffLang('ajax_restore_resume_failed', 'Could not resume the restore operation; please try again.'));
+            return;
+        }
+
+        if (null === $job) {
+            $this->sendAjaxError(404, $this->uffLang('ajax_restore_job_not_found', 'Restore job not found or expired'));
+            return;
+        }
+
+        if ($job->isComplete() || $job->isFailed()) {
+            $store->releaseLock($jobId);
+            $this->sendAjaxResponse($this->restoreJobToProgressData($job));
+            return;
+        }
+
+        try {
+            /** @var RestoreJobRunner $runner */
+            $runner = $container->get(RestoreJobRunner::class);
+            $job    = $runner->tick($job);
+            $store->save($job);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax restore_tick');
+            $job->phase = 'failed';
+            $job->error = $this->uffLang('msg_restore_tick_failed', 'The restore operation failed unexpectedly; please try again.');
+
+            try {
+                $store->save($job);
+            } catch (\Throwable) {
+                // Cannot save error state — continue to release lock anyway.
+            }
+        }
+
+        if ($job->isComplete() || $job->isFailed()) {
+            $store->releaseLock($jobId);
+        }
+
+        $this->sendAjaxResponse($this->restoreJobToProgressData($job));
+    }
+
+    /**
+     * POST ?fi_ajax=restore_cancel — abort a running restore job.
+     */
+    private function handleAjaxRestoreCancel(object $container): void
+    {
+        if (!$this->isPost()) {
+            $this->sendAjaxError(405, $this->uffLang('ajax_method_not_allowed', 'Method Not Allowed'));
+            return;
+        }
+
+        if (!$this->isValidRequestToken()) {
+            $this->sendAjaxError(403, $this->uffLang('msg_invalid_token', 'Invalid request token'));
+            return;
+        }
+
+        $jobId = (string) ($_POST['job'] ?? '');
+
+        if ('' === $jobId) {
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_job', 'Missing job parameter'));
+            return;
+        }
+
+        try {
+            /** @var RestoreJobStore $store */
+            $store = $container->get(RestoreJobStore::class);
+            $store->delete($jobId);
+
+            $this->sendAjaxResponse(['status' => 'cancelled']);
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax restore_cancel');
+            $this->sendAjaxError(500, $this->uffLang('ajax_restore_cancel_failed', 'Could not cancel the restore operation; please try again.'));
+        }
+    }
+
+    /**
+     * GET ?fi_ajax=restore_status — check whether a restore is currently in progress.
+     */
+    private function handleAjaxRestoreStatus(object $container): void
+    {
+        try {
+            /** @var RestoreJobStore $store */
+            $store     = $container->get(RestoreJobStore::class);
+            $runningId = $store->getRunningJobId();
+
+            if (null === $runningId) {
+                $this->sendAjaxResponse(['status' => 'idle']);
+                return;
+            }
+
+            $job = $store->load($runningId);
+
+            if (null === $job || $job->isComplete() || $job->isFailed()) {
+                if (null !== $job) {
+                    $store->releaseLock($runningId);
+                }
+                $this->sendAjaxResponse(['status' => 'idle']);
+                return;
+            }
+
+            $this->sendAjaxResponse(array_merge(
+                ['status' => 'running', 'jobId' => $runningId],
+                $this->restoreJobToProgressData($job),
+            ));
+        } catch (\Throwable $e) {
+            $this->logInternalError($e, 'ajax restore_status');
+            $this->sendAjaxError(500, $this->uffLang('ajax_restore_status_failed', 'Could not check restore status; please reload the page.'));
+        }
+    }
+
+    /**
+     * Build the JSON progress payload for a RestoreJob.
+     *
+     * @return array<string, mixed>
+     */
+    private function restoreJobToProgressData(RestoreJob $job): array
+    {
+        $status = $job->isComplete() ? 'complete' : ($job->isFailed() ? 'failed' : 'running');
+
+        return [
+            'status'          => $status,
+            'phase'           => $job->phaseKey(),
+            'phaseLabel'      => $this->uffLang('restore_phase_' . $job->phase, $job->phaseLabel()),
+            'phaseNumber'     => $job->phaseNumber(),
+            'totalPhases'     => $job->totalPhases(),
+            'processedItems'  => $job->processedItems,
+            'totalItems'      => $job->totalItems,
+            'progressPercent' => round($job->progressPercent(), 1),
+            'restoredCount'   => $job->restoredCount,
+            'failedCount'     => $job->failedCount,
+            'skippedCount'    => $job->skippedCount,
+            'error'           => $job->error,
+        ];
     }
 
     /**
@@ -859,7 +1377,7 @@ class FileInspectorModule extends BackendModule
         $path   = str_replace("\0", '', (string) ($_GET['file'] ?? ''));
 
         if ($scanId <= 0 || '' === $path) {
-            $this->sendAjaxError(400, 'Missing parameters');
+            $this->sendAjaxError(400, $this->uffLang('ajax_missing_parameters', 'Missing parameters'));
             return;
         }
 
@@ -872,7 +1390,7 @@ class FileInspectorModule extends BackendModule
         }
 
         if (null === $matched) {
-            $this->sendAjaxError(404, 'Scan or file not found');
+            $this->sendAjaxError(404, $this->uffLang('ajax_scan_or_file_not_found', 'Scan or file not found'));
             return;
         }
 
@@ -994,6 +1512,8 @@ class FileInspectorModule extends BackendModule
             'css_url'                                => $this->uffLang('ev_kind_css_url', 'Referenced from a stylesheet'),
             'css_import', 'scss_use', 'scss_forward' => $this->uffLang('ev_kind_css_import', 'Imported by a stylesheet'),
             'bare_path'                              => $this->uffLang('ev_kind_bare_path', 'Mentioned by its file path'),
+            'db_path'                                => $this->uffLang('ev_kind_db_path', 'Stored as a file path in a database field'),
+            'db_uuid'                                => $this->uffLang('ev_kind_db_uuid', 'Stored by its UUID in a database field'),
             default                                  => $this->uffLang('ev_kind_default', 'Reference found'),
         };
 
@@ -1094,12 +1614,48 @@ class FileInspectorModule extends BackendModule
                 break;
             }
 
-            $chain[]      = sprintf('%s #%d', $this->friendlyTableName($parent), $parentId);
+            $title        = $this->recordTitle($db, $parent, $parentId);
+            $chain[]      = '' !== $title
+                ? sprintf('%s “%s” #%d', $this->friendlyTableName($parent), $title, $parentId)
+                : sprintf('%s #%d', $this->friendlyTableName($parent), $parentId);
             $currentTable = $parent;
             $currentId    = $parentId;
         }
 
         return implode(' → ', $chain);
+    }
+
+    /**
+     * A short display title for a parent record (page, article, archive …), or ''
+     * when the table has no title-like column. IDs alone mean nothing to an editor.
+     */
+    private function recordTitle(Connection $db, string $table, int $id): string
+    {
+        $cols = $this->tableColumns($db, $table);
+
+        foreach (['title', 'name', 'headline'] as $column) {
+            if (!isset($cols[$column])) {
+                continue;
+            }
+
+            try {
+                $value = $db->fetchOne(
+                    sprintf('SELECT %s FROM %s WHERE id = ? LIMIT 1', $db->quoteIdentifier($column), $db->quoteIdentifier($table)),
+                    [$id],
+                );
+            } catch (\Throwable) {
+                return '';
+            }
+
+            // tl_content.headline and similar inputUnit fields are serialized ['value' => …, 'unit' => …].
+            $data  = \is_string($value) ? @unserialize($value, ['allowed_classes' => false]) : false;
+            $value = \is_array($data) ? ($data['value'] ?? '') : $value;
+            $value = trim(html_entity_decode(strip_tags((string) $value), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+            return mb_strlen($value) > 40 ? mb_substr($value, 0, 39) . '…' : $value;
+        }
+
+        return '';
     }
 
     /**
@@ -1248,7 +1804,7 @@ class FileInspectorModule extends BackendModule
         return [
             'status'          => $status,
             'phase'           => $job->phaseKey(),
-            'phaseLabel'      => $job->phaseLabel(),
+            'phaseLabel'      => $this->uffLang('async_phase_' . $job->phase, $job->phaseLabel()),
             'phaseNumber'     => $job->phaseNumber(),
             'totalPhases'     => $job->totalPhases(),
             'processedItems'  => $job->processedItems,
@@ -1413,10 +1969,17 @@ class FileInspectorModule extends BackendModule
             return;
         }
 
+        // A scan the operator just ran lands here too; only an older one is "historical".
+        try {
+            $isHistorical = $id !== $repo->latestId();
+        } catch (\Throwable) {
+            $isHistorical = true;
+        }
+
         $this->Template->hasRun       = true;
         $this->Template->report       = $report;
         $this->Template->scanMode     = $report->scanMode;
-        $this->Template->isHistorical = true;
+        $this->Template->isHistorical = $isHistorical;
         $this->Template->moduleUrl    = $moduleUrl;
         $this->Template->scanUrl      = $scanUrl;
         $this->Template->csrfToken    = $this->getCsrfTokenValue();
@@ -1473,6 +2036,15 @@ class FileInspectorModule extends BackendModule
                 \count($invalid),
                 CleanupService::MAX_BATCH_SIZE,
             ));
+        }
+
+        // The page may be stale: never delete a file that is referenced right now.
+        [$summary, $inUse] = System::getContainer()->get(InUseGuard::class)->withoutFilesInUse($summary);
+        $this->reportFilesInUse($inUse);
+
+        if (0 === $summary->totalCount) {
+            $this->earlyRedirectUrl = $this->scanUrlWithMode($scanUrl, $mode);
+            return;
         }
 
         $operator = $this->resolveOperatorName();
@@ -1555,10 +2127,24 @@ class FileInspectorModule extends BackendModule
             ));
         }
 
-        if ($result->failedCount > 0) {
+        // A file left alone because it looks broken is named, with the problem, so it can be fixed.
+        $broken = 0;
+
+        foreach ($result->errors as $path => $reason) {
+            if (str_starts_with($reason, MinifyService::BROKEN_PREFIX)) {
+                ++$broken;
+                Message::addError(sprintf(
+                    $this->uffLang('msg_minify_broken', '%s was not minified because it looks broken (%s). Fix the file, then try again.'),
+                    htmlspecialchars((string) $path),
+                    htmlspecialchars(substr($reason, \strlen(MinifyService::BROKEN_PREFIX))),
+                ));
+            }
+        }
+
+        if ($result->failedCount - $broken > 0) {
             Message::addError(sprintf(
                 $this->uffLang('msg_minify_some_failed', '%d file(s) could not be minified. Check var/log/file_inspector/minify.log for details.'),
-                $result->failedCount,
+                $result->failedCount - $broken,
             ));
         }
 
@@ -1779,6 +2365,16 @@ class FileInspectorModule extends BackendModule
             return;
         }
 
+        // The export was built from an older page: never delete a file that is referenced now.
+        [$summary, $inUse] = $container->get(InUseGuard::class)->withoutFilesInUse($summary);
+        $this->reportFilesInUse($inUse);
+
+        if (0 === $summary->totalCount) {
+            $store?->discard($token);
+            $this->earlyRedirectUrl = $this->scanUrlWithMode($scanUrl, $record['mode']);
+            return;
+        }
+
         $operator = $this->resolveOperatorName();
         $result   = $cleanup->deleteFiles($summary, $operator);
 
@@ -1833,13 +2429,15 @@ class FileInspectorModule extends BackendModule
     {
         $this->Template = $this->newTemplate('be_file_inspector_bin');
 
-        $entries   = [];
-        $totalSize = 0;
+        $entries    = [];
+        $totalSize  = 0;
+        $totalCount = 0;
 
         try {
             /** @var BinStore $bin */
-            $bin     = $container->get(BinStore::class);
-            $entries = $bin->list();
+            $bin        = $container->get(BinStore::class);
+            $totalCount = $bin->count();
+            $entries    = $totalCount > 0 ? $bin->list($totalCount) : [];
 
             foreach ($entries as $entry) {
                 $totalSize += $entry->size;
@@ -1849,9 +2447,10 @@ class FileInspectorModule extends BackendModule
         }
 
         $this->applyNav($moduleUrl, 'bin');
-        $this->Template->entries   = $entries;
-        $this->Template->totalSize = $totalSize;
-        $this->Template->csrfToken = $this->getCsrfTokenValue();
+        $this->Template->entries    = $entries;
+        $this->Template->totalCount = $totalCount;
+        $this->Template->totalSize  = $totalSize;
+        $this->Template->csrfToken  = $this->getCsrfTokenValue();
     }
 
     /**
@@ -1927,7 +2526,7 @@ class FileInspectorModule extends BackendModule
         try {
             /** @var BinStore $bin */
             $bin    = $container->get(BinStore::class);
-            $result = $bin->restore($ids, $decisions);
+            $result = $bin->restore($ids, $decisions, $this->resolveOperatorName());
             $this->flashRestoreResult($result);
         } catch (\Throwable $e) {
             $this->logInternalError($e, 'bin resolve');
@@ -2001,6 +2600,14 @@ class FileInspectorModule extends BackendModule
 
     /**
      * Parse the fi_bin_ids POST field into a de-duplicated list of positive ids.
+     *
+     * NOTE: PHP's max_input_vars (default 1000) silently truncates the array
+     * when more than ~999 checkboxes are submitted. This affects both the
+     * synchronous form and the AJAX start handlers. If max_input_vars is low,
+     * users selecting all 1 600+ files will only process the first ~999.
+     * Raising max_input_vars in php.ini (e.g. to 5000) fixes this; an
+     * alternative would be sending IDs as a single JSON parameter in the
+     * AJAX path. See readRawSelection() for the same caveat on the scan page.
      *
      * @return list<int>
      */
@@ -2187,11 +2794,16 @@ class FileInspectorModule extends BackendModule
         $rawFolders    = $_POST['fi_folders'] ?? [];
         $rawExtensions = $_POST['fi_extensions'] ?? [];
 
-        $folders    = $this->normaliseSettingsList(\is_array($rawFolders) ? $rawFolders : []);
-        $extensions = $this->normaliseSettingsList(\is_array($rawExtensions) ? $rawExtensions : []);
-
-        // Strip leading dots from extensions (users may type ".php" instead of "php").
-        $extensions = array_map(static fn (string $e): string => ltrim($e, '.'), $extensions);
+        // Normalise the way IgnoreRules matches, so "files/Archive/" is saved as "Archive" and ".PHP" as "php".
+        $uploadPath = (string) $container->getParameter('contao.upload_path');
+        $folders    = $this->normaliseSettingsList(array_map(
+            static fn (mixed $f): string => IgnoreRules::normaliseFolderRule((string) $f, $uploadPath),
+            \is_array($rawFolders) ? $rawFolders : [],
+        ));
+        $extensions = $this->normaliseSettingsList(array_map(
+            static fn (mixed $e): string => IgnoreRules::normaliseExtensionRule((string) $e),
+            \is_array($rawExtensions) ? $rawExtensions : [],
+        ));
 
         $errors = [];
 
@@ -2261,37 +2873,23 @@ class FileInspectorModule extends BackendModule
 
     private function validateFolderEntry(string $entry): ?string
     {
-        if (str_contains($entry, '..')) {
-            return $this->uffLang('val_path_traversal', 'Path traversal not allowed');
-        }
-        if (str_starts_with($entry, '/')) {
-            return $this->uffLang('val_no_leading_slash', 'Must not start with /');
-        }
-        if (str_contains($entry, "\0")) {
-            return $this->uffLang('val_null_byte', 'Invalid character (null byte)');
-        }
-        if (\strlen($entry) > 128) {
-            return $this->uffLang('val_folder_too_long', 'Too long (max 128 characters)');
-        }
-        if (!preg_match('/^[a-zA-Z0-9_\-.*?\[\]]+$/', $entry)) {
-            return $this->uffLang('val_folder_chars', 'Invalid characters — allowed: letters, digits, -, _, ., *, ?, [, ]');
-        }
-        return null;
+        return match (IgnoreRules::folderRuleError($entry)) {
+            null           => null,
+            'traversal'    => $this->uffLang('val_path_traversal', 'Path traversal not allowed'),
+            'too_long'     => sprintf($this->uffLang('val_folder_too_long', 'Too long (max %d characters)'), IgnoreRules::MAX_FOLDER_LENGTH),
+            'invalid_char' => $this->uffLang('val_control_char', 'Invalid character (control character)'),
+            default        => $this->uffLang('val_folder_empty', 'Folder cannot be empty'),
+        };
     }
 
     private function validateExtensionEntry(string $entry): ?string
     {
-        // Entry has already been stripped of any leading dot before calling this.
-        if ('' === $entry) {
-            return $this->uffLang('val_ext_empty', 'Extension cannot be empty');
-        }
-        if (\strlen($entry) > 20) {
-            return $this->uffLang('val_ext_too_long', 'Too long (max 20 characters)');
-        }
-        if (!preg_match('/^[a-zA-Z0-9_\-*?]+$/', $entry)) {
-            return $this->uffLang('val_ext_chars', 'Invalid characters — allowed: letters, digits, -, _, *, ?');
-        }
-        return null;
+        return match (IgnoreRules::extensionRuleError($entry)) {
+            null           => null,
+            'empty'        => $this->uffLang('val_ext_empty', 'Extension cannot be empty'),
+            'too_long'     => sprintf($this->uffLang('val_ext_too_long', 'Too long (max %d characters)'), IgnoreRules::MAX_EXTENSION_LENGTH),
+            default        => $this->uffLang('val_ext_chars', 'Invalid characters — allowed: letters, digits, -, _, *, ?, [ ] and dots between parts (e.g. tar.gz)'),
+        };
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -2325,6 +2923,12 @@ class FileInspectorModule extends BackendModule
     }
 
     /**
+     * NOTE: PHP's max_input_vars (default 1000) silently truncates the
+     * fi_sel array when more than ~999 checkboxes are submitted. This
+     * affects both the synchronous form and the AJAX delete_start handler.
+     * Raising max_input_vars in php.ini (e.g. to 5000) resolves the cap.
+     * See also readBinIds() for the same caveat on the bin restore page.
+     *
      * @return array<string, string>
      */
     private function readRawSelection(): array

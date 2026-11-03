@@ -44,6 +44,7 @@ final readonly class ReferenceEvidence
          *   scss_use         — @use '…' in a SCSS file
          *   scss_forward     — @forward '…' in a SCSS file
          *   source_*         — any of the above found in a project source file
+         *                      or Contao template
          */
         public string $matchType,
     ) {
@@ -53,7 +54,7 @@ final readonly class ReferenceEvidence
      * Single-line human-readable description for the backend table.
      *
      * Three rendering modes:
-     *   source_* match types  — "path/to/file.php:42"   (deep-scan source file)
+     *   source_* match types  — "path/to/file.php:42"   (source or template file)
      *   css_* / scss_* types  — "files/css/app.css:15"  (CSS dependency)
      *   all others            — "tl_content.text (ID 7)" (database reference)
      */

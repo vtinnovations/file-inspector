@@ -90,6 +90,24 @@ final class DependencyGraph
     }
 
     /**
+     * Returns the DBAFS-relative paths of all CSS files that have at least one
+     * outgoing dependency edge (i.e. they reference other upload-dir assets via
+     * url(), @import, etc.).
+     *
+     * Used by CssDependencyResolver to seed traversal from CSS files that may
+     * not appear in the DCA evidence map but are still loaded by the site (e.g.
+     * via $GLOBALS['TL_CSS'] or <link> tags in templates).
+     *
+     * @return list<string>
+     */
+    public function getAllSourcePaths(): array
+    {
+        $this->ensureBuilt();
+
+        return array_keys($this->edges);
+    }
+
+    /**
      * Finds all dependency chains from CSS roots (files with no CSS parent in
      * this graph) down to $targetPath.
      *
@@ -148,6 +166,10 @@ final class DependencyGraph
             // Exclude compiled/minified stylesheets.
             ->notName('/\.min\.css$/')
             ->followLinks(false)
+            // followLinks(false) alone still recurses into symlinked folders; prune them, so a
+            // link out of the tree (or to an unreadable one) is neither listed nor walked.
+            ->filter(static fn (\SplFileInfo $f): bool => !$f->isLink(), true)
+            ->ignoreUnreadableDirs()
             ->ignoreDotFiles(true)
             ->ignoreVCS(true)
             ->filter(static function (SplFileInfo $file) use ($maxBytes): bool {

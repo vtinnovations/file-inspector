@@ -52,6 +52,10 @@ final class FileSystemScanner
             ->files()
             ->in($baseDir)
             ->followLinks(false)
+            // followLinks(false) alone still recurses into symlinked folders; prune them, so a
+            // link out of the tree (or to an unreadable one) is neither listed nor walked.
+            ->filter(static fn (\SplFileInfo $f): bool => !$f->isLink(), true)
+            ->ignoreUnreadableDirs()
             ->ignoreDotFiles(true)
             ->ignoreVCS(true)
             ->filter(static fn (SplFileInfo $file): bool => !is_link($file->getPathname()))

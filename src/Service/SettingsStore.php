@@ -104,11 +104,27 @@ final class SettingsStore
     }
 
     /**
-     * Whether custom settings have been saved (i.e. the file exists).
+     * Whether the saved settings differ from the defaults. A file that was saved
+     * back to exactly the defaults (e.g. a rule added, then removed) is not custom.
      */
     public function hasCustomSettings(): bool
     {
-        return is_file($this->path);
+        if (!is_file($this->path)) {
+            return false;
+        }
+
+        $normalise = static function (array $settings): array {
+            foreach ($settings as $key => $list) {
+                $list = array_map('strtolower', $list);
+                sort($list);
+                $settings[$key] = $list;
+            }
+            ksort($settings);
+
+            return $settings;
+        };
+
+        return $normalise($this->load()) !== $normalise($this->defaults());
     }
 
     /**

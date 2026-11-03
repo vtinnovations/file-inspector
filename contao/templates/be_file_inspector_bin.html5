@@ -18,11 +18,12 @@ System::loadLanguageFile('be_file_inspector');
 $L = $GLOBALS['TL_LANG']['FI'] ?? [];
 
 /** @var list<BinEntry> $entries */
-$entries   = $this->entries ?? [];
-$totalSize = (int) ($this->totalSize ?? 0);
-$moduleUrl = $this->moduleUrl ?? '';
-$binUrl    = $this->binUrl ?? ($moduleUrl . '&view=bin');
-$csrfToken = $this->csrfToken ?? '';
+$entries    = $this->entries ?? [];
+$totalCount = (int) ($this->totalCount ?? \count($entries));
+$totalSize  = (int) ($this->totalSize ?? 0);
+$moduleUrl  = $this->moduleUrl ?? '';
+$binUrl     = $this->binUrl ?? ($moduleUrl . '&view=bin');
+$csrfToken  = $this->csrfToken ?? '';
 
 $activeNav   = $this->activeNav   ?? 'bin';
 $historyUrl  = $this->historyUrl  ?? ($moduleUrl . '&view=history');
@@ -121,6 +122,58 @@ h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
 @media (max-width: 640px) {
     .fi-bin-actions { margin-left: 0; width: 100%; }
 }
+
+/* ── Restore progress overlay ─────────────────────────────────────────── */
+.fi-restore-overlay {
+    position: fixed; inset: 0; z-index: 9999;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.45); backdrop-filter: blur(3px);
+}
+.fi-restore-overlay[hidden] { display: none; }
+.fi-restore-panel {
+    background: var(--fi-surface, #fff); border-radius: var(--fi-radius, 10px);
+    padding: 32px 36px; min-width: 340px; max-width: 480px; width: 90%;
+    text-align: center; box-shadow: 0 8px 32px rgba(0,0,0,0.22);
+}
+.fi-restore-icon { font-size: 2em; margin-bottom: 8px; }
+.fi-restore-phase-of {
+    font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--fi-text-muted); margin-bottom: 4px;
+}
+.fi-restore-label {
+    font-weight: 600; font-size: 1em; margin-bottom: 12px;
+    color: var(--fi-text);
+}
+.fi-restore-track {
+    width: 100%; height: 10px; border-radius: 6px;
+    background: var(--fi-surface-2, #eee); overflow: hidden;
+    margin-bottom: 6px;
+}
+.fi-restore-bar {
+    height: 100%; border-radius: 6px; width: 0;
+    background: var(--fi-accent, #f59e0b);
+    transition: width 0.3s ease;
+}
+.fi-restore-pct {
+    font-variant-numeric: tabular-nums; font-weight: 600; font-size: 1.3em;
+    margin-bottom: 4px;
+}
+.fi-restore-counter {
+    font-size: 0.82em; color: var(--fi-text-muted); margin-bottom: 14px;
+}
+.fi-restore-error {
+    margin-top: 10px; padding: 10px 14px; border-radius: 6px;
+    background: var(--fi-danger-bg); color: var(--fi-danger-text);
+    font-size: 0.85em; text-align: left;
+}
+.fi-restore-cancel {
+    display: inline-flex; align-items: center; gap: 6px; padding: 8px 20px;
+    border-radius: var(--fi-radius-sm, 6px); font-size: 0.85em; font-weight: 600;
+    border: 1px solid var(--fi-border); background: var(--fi-surface-2);
+    color: var(--fi-text); cursor: pointer;
+    transition: background var(--fi-transition), border-color var(--fi-transition);
+}
+.fi-restore-cancel:hover { background: var(--fi-border); }
 </style>
 
 <div id="tl_buttons">
@@ -140,8 +193,7 @@ h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
     <div class="fi-bin-header">
         <div class="fi-bin-title">
             <span class="fi-bin-icon">🗑</span>
-            <?php $cnt = count($entries); ?>
-            <?= sprintf($cnt === 1 ? ($L['bin_n_files'] ?? '%d file in the bin') : ($L['bin_n_files_pl'] ?? '%d files in the bin'), $cnt) ?>
+            <?= sprintf($totalCount === 1 ? ($L['bin_n_files'] ?? '%d file in the bin') : ($L['bin_n_files_pl'] ?? '%d files in the bin'), $totalCount) ?>
             <?php if ($totalSize > 0): ?>
             <span class="fi-bin-size-chip">💾 <?= System::getReadableSize($totalSize) ?></span>
             <?php endif; ?>
@@ -192,13 +244,14 @@ h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
             <?php
             $statusCls = match ($entry->originalStatus) {
                 'REFERENCED'          => 'fi-status-dot--ok',
-                'UNCERTAIN'           => 'fi-status-dot--warn',
+                'UNCERTAIN', 'REPLACED' => 'fi-status-dot--warn',
                 default               => 'fi-status-dot--danger',
             };
             $statusLbl = match ($entry->originalStatus) {
                 'REFERENCED'          => $L['bin_status_referenced'] ?? 'was referenced',
                 'UNCERTAIN'           => $L['bin_status_uncertain'] ?? 'uncertain',
                 'NO_REFERENCES_FOUND' => $L['bin_status_unreferenced'] ?? 'no references',
+                'REPLACED'            => $L['bin_status_replaced'] ?? 'replaced by a restore',
                 default               => $entry->originalStatus,
             };
             ?>
@@ -239,7 +292,37 @@ h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
         </div>
     </form>
 
+    <!-- ── Restore progress overlay ─────────────────────────────────── -->
+    <div id="fi-restore-overlay" class="fi-restore-overlay" hidden>
+        <div class="fi-restore-panel">
+            <div class="fi-restore-icon" id="fi-restore-icon">↩️</div>
+            <div class="fi-restore-phase-of" id="fi-restore-phase-of"></div>
+            <div class="fi-restore-label" id="fi-restore-label"></div>
+            <div class="fi-restore-track">
+                <div class="fi-restore-bar" id="fi-restore-bar"></div>
+            </div>
+            <div class="fi-restore-pct" id="fi-restore-pct">0%</div>
+            <div class="fi-restore-counter" id="fi-restore-counter"></div>
+            <div id="fi-restore-error" class="fi-restore-error" hidden></div>
+            <button type="button" class="fi-restore-cancel" id="fi-restore-cancel">
+                <?= $L['bin_restore_cancel'] ?? 'Cancel' ?>
+            </button>
+        </div>
+    </div>
+
     <script>
+    var FI_BIN_AJAX_URL = <?= json_encode(($this->moduleUrl ?? '') . '&fi_ajax=') ?>;
+    var FI_BIN_CSRF     = <?= json_encode($csrfToken) ?>;
+    var FI_MAX_INPUT_VARS = <?= (int) ini_get('max_input_vars') ?>;
+    var FI_BIN_LANG = {
+        networkError:   <?= json_encode($L['js_network_error'] ?? 'Network error') ?>,
+        restoreError:   <?= json_encode($L['bin_restore_error'] ?? 'Restore error') ?>,
+        restoring:      <?= json_encode($L['restore_phase_restoring'] ?? 'Restoring files') ?>,
+        reloading:      <?= json_encode($L['bin_reloading'] ?? 'Reloading…') ?>,
+        restoreRunning: <?= json_encode($L['ajax_restore_in_progress'] ?? 'A restore operation is already in progress.') ?>,
+        maxVarsRestore: <?= json_encode($L['js_max_vars_restore'] ?? "You selected {count} files, but this server can process at most ~{limit} per request (PHP max_input_vars = {max}).\n\nOnly the first ~{limit} files will be restored. To process all files, work in smaller batches or ask your administrator to raise max_input_vars in php.ini.\n\nContinue?") ?>
+    };
+
     (function () {
         var form   = document.getElementById('fi-bin-form');
         if (!form) { return; }
@@ -257,6 +340,246 @@ h2.sub_headline { max-width: 1080px; margin-left: auto; margin-right: auto; }
             boxes.forEach(function (b) { b.checked = (parseInt(b.value, 10) === id); });
             return true;
         };
+    })();
+
+    /* ── Async restore progress engine ──────────────────────────────────── */
+    /* Intercepts the bulk "Restore selected" button click and runs an
+       AJAX-batched restore through fi_ajax=restore_start / restore_tick /
+       restore_cancel. Falls back to the synchronous form POST on failure
+       or when conflicts are detected. Per-row Restore buttons remain
+       synchronous since they only restore a single file. */
+    (function () {
+        var overlay   = document.getElementById('fi-restore-overlay');
+        var icon      = document.getElementById('fi-restore-icon');
+        var phaseOf   = document.getElementById('fi-restore-phase-of');
+        var lbl       = document.getElementById('fi-restore-label');
+        var bar       = document.getElementById('fi-restore-bar');
+        var pct       = document.getElementById('fi-restore-pct');
+        var counter   = document.getElementById('fi-restore-counter');
+        var errBox    = document.getElementById('fi-restore-error');
+        var cancelBtn = document.getElementById('fi-restore-cancel');
+        var form      = document.getElementById('fi-bin-form');
+
+        // Only intercept the toolbar "Restore selected" button, not per-row ones.
+        var restoreBtn = form ? form.querySelector('.fi-bin-toolbar [value="fi_restore"]') : null;
+
+        if (!overlay || !restoreBtn || !form) return;
+
+        var restoreJobId = null;
+        var restorePoll  = null;
+
+        /* ── AJAX helpers ─────────────────────────────────────────────── */
+        function ajaxGet(url, cb) {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', url, true);
+            xhr.onload = function () {
+                try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+            };
+            xhr.onerror = function () { cb(new Error(FI_BIN_LANG.networkError)); };
+            xhr.send();
+        }
+
+        function ajaxPost(url, data, cb) {
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', url, true);
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+            xhr.onload = function () {
+                try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+            };
+            xhr.onerror = function () { cb(new Error(FI_BIN_LANG.networkError)); };
+            var params = Object.keys(data).map(function (k) {
+                return encodeURIComponent(k) + '=' + encodeURIComponent(data[k]);
+            }).join('&');
+            xhr.send(params);
+        }
+
+        function formatNum(n) { return n.toLocaleString(); }
+
+        /* ── UI helpers ───────────────────────────────────────────────── */
+        function applyProgress(data) {
+            var p = Math.max(0, Math.min(100, data.progressPercent || 0));
+            bar.style.width = p + '%';
+            pct.textContent = p.toFixed(1) + '%';
+
+            lbl.textContent = data.phaseLabel || data.phase || '';
+
+            var processed = data.processedItems || 0;
+            var total     = data.totalItems     || 0;
+
+            if (total > 0) {
+                counter.textContent = formatNum(processed) + ' of ' + formatNum(total) + ' files';
+            } else {
+                counter.textContent = '';
+            }
+        }
+
+        var cancelLabel = <?= json_encode($L['bin_restore_cancel'] ?? 'Cancel') ?>;
+        var closeLabel  = <?= json_encode($L['ev_close'] ?? 'Close') ?>;
+
+        function showOverlay(data) {
+            overlay.removeAttribute('hidden');
+            if (errBox) errBox.setAttribute('hidden', '');
+            icon.textContent = '↩️';
+            if (cancelBtn) { cancelBtn.removeAttribute('hidden'); cancelBtn.textContent = cancelLabel; }
+            applyProgress(data || {});
+        }
+
+        function showError(msg) {
+            if (errBox) {
+                errBox.textContent = msg;
+                errBox.removeAttribute('hidden');
+            }
+            icon.textContent = '❌';
+            if (cancelBtn) cancelBtn.textContent = closeLabel;
+        }
+
+        function hideOverlay() {
+            overlay.setAttribute('hidden', '');
+            restoreJobId = null;
+            clearTimeout(restorePoll);
+        }
+
+        /* ── Polling ──────────────────────────────────────────────────── */
+        function schedulePoll() {
+            clearTimeout(restorePoll);
+            restorePoll = setTimeout(tick, 800);
+        }
+
+        function tick() {
+            if (!restoreJobId) return;
+            ajaxGet(FI_BIN_AJAX_URL + 'restore_tick&job=' + encodeURIComponent(restoreJobId), function (err, data) {
+                if (err || !data) { schedulePoll(); return; }
+
+                if (data.status === 'complete') {
+                    bar.style.width = '100%';
+                    pct.textContent = '100%';
+                    icon.textContent = '✅';
+                    if (cancelBtn) cancelBtn.setAttribute('hidden', '');
+
+                    var restored = data.restoredCount || 0;
+                    var failed   = data.failedCount   || 0;
+                    lbl.textContent = restored + ' file(s) restored';
+                    phaseOf.textContent = '';
+
+                    if (failed > 0) {
+                        counter.textContent = failed + ' file(s) could not be restored';
+                    } else {
+                        counter.textContent = '';
+                    }
+
+                    restoreJobId = null;
+
+                    // Reload the bin page after a brief pause.
+                    setTimeout(function () {
+                        lbl.textContent = FI_BIN_LANG.reloading;
+                        window.location.href = window.location.href.split('#')[0];
+                    }, 1200);
+                    return;
+                }
+
+                if (data.status === 'failed') {
+                    showError(data.error || FI_BIN_LANG.restoreError);
+                    restoreJobId = null;
+                    return;
+                }
+
+                applyProgress(data);
+                schedulePoll();
+            });
+        }
+
+        /* ── Start ────────────────────────────────────────────────────── */
+        function restoreStart() {
+            // Collect checked bin IDs.
+            var boxes  = Array.prototype.slice.call(form.querySelectorAll('input[name="fi_bin_ids[]"]'));
+            var params = 'REQUEST_TOKEN=' + encodeURIComponent(FI_BIN_CSRF);
+
+            var count = 0;
+            boxes.forEach(function (cb) {
+                if (cb.checked) {
+                    params += '&fi_bin_ids[]=' + encodeURIComponent(cb.value);
+                    count++;
+                }
+            });
+
+            if (count === 0) return;
+
+            // PHP's max_input_vars silently truncates when more
+            // parameters are sent than the limit allows. Warn the operator.
+            var maxVars = (typeof FI_MAX_INPUT_VARS === 'number' && FI_MAX_INPUT_VARS > 0) ? FI_MAX_INPUT_VARS : 1000;
+            var safeLimit = maxVars - 1; // reserve 1 slot for CSRF token
+            if (count > safeLimit) {
+                if (!confirm(FI_BIN_LANG.maxVarsRestore
+                    .replace(/\{count\}/g, count.toLocaleString())
+                    .replace(/\{limit\}/g, safeLimit.toLocaleString())
+                    .replace(/\{max\}/g, String(maxVars))
+                )) { return; }
+            }
+
+            showOverlay({phase: 'restoring', phaseLabel: FI_BIN_LANG.restoring, progressPercent: 0});
+
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', FI_BIN_AJAX_URL + 'restore_start', true);
+            xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+            xhr.onload = function () {
+                try {
+                    var data = JSON.parse(xhr.responseText);
+                } catch (e) {
+                    hideOverlay();
+                    form.submit();
+                    return;
+                }
+
+                if (data.status === 'conflicts') {
+                    // Fall back to synchronous form POST for conflict resolution UI.
+                    hideOverlay();
+                    form.submit();
+                    return;
+                }
+
+                if (data.status === 'conflict') {
+                    showError(data.message || FI_BIN_LANG.restoreRunning);
+                    return;
+                }
+
+                if (data.status === 'started') {
+                    restoreJobId = data.jobId;
+                    schedulePoll();
+                    return;
+                }
+
+                // Unexpected response — fall back to synchronous submit.
+                hideOverlay();
+                form.submit();
+            };
+            xhr.onerror = function () {
+                hideOverlay();
+                form.submit();
+            };
+            xhr.send(params);
+        }
+
+        /* ── Button wiring ────────────────────────────────────────────── */
+        restoreBtn.addEventListener('click', function (e) {
+            e.preventDefault();
+            restoreStart();
+        });
+
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', function () {
+                clearTimeout(restorePoll);
+                var jid = restoreJobId;
+                restoreJobId = null;
+                hideOverlay();
+
+                if (jid) {
+                    ajaxPost(FI_BIN_AJAX_URL + 'restore_cancel', {
+                        REQUEST_TOKEN: FI_BIN_CSRF,
+                        job: jid
+                    }, function () {});
+                }
+            });
+        }
     })();
     </script>
 

@@ -87,8 +87,11 @@ final class UncertaintyPatternScanner
      *   • Optional leading path components separated by /
      *   • No backslashes (excludes PHP FQCNs like App\Controller\Foo)
      *   • Not preceded or followed by / or \ (avoids matching mid-path segments)
+     *
+     * Delimited with "~": the /x comments contain "/", which would end a "/"-delimited
+     * pattern early — preg_match_all() then fails and no uncertainty is ever reported.
      */
-    private const FILENAME_RE = '/
+    private const FILENAME_RE = '~
         (?<![\/\\\\a-zA-Z0-9_])       # not preceded by path or identifier chars
         ([\'"])                         # group 1: opening quote
         (                              # group 2: the string content
@@ -99,7 +102,7 @@ final class UncertaintyPatternScanner
         )
         \1                             # matching closing quote
         (?![\/\\\\])                   # not followed by / or \ (mid-path guard)
-    /x';
+    ~x';
 
     /**
      * Patterns that indicate concatenation context immediately BEFORE a match.

@@ -29,6 +29,7 @@ use Vtinnovations\FileInspector\Scanner\UncertaintyPatternScanner;
 use Vtinnovations\FileInspector\Service\CssDependencyResolver;
 use Vtinnovations\FileInspector\Service\EntitlementPolicy;
 use Vtinnovations\FileInspector\Service\FileRegistry;
+use Vtinnovations\FileInspector\Service\FolderReferenceResolver;
 use Vtinnovations\FileInspector\Service\ScanRetentionManager;
 use Vtinnovations\FileInspector\Service\UnusedFileScanner;
 
@@ -38,10 +39,10 @@ use Vtinnovations\FileInspector\Service\UnusedFileScanner;
  * Each call to tick() is short enough to complete well within a PHP timeout:
  *   collecting_refs  — one tick (DB queries + filesystem enumeration)
  *   building_css     — one tick (BFS, fast)
- *   scanning_files   — FILE_BATCH_SIZE items per tick
+ *   scanning_files   — as many items as fit in TICK_SECONDS
  *   analysing_uncertainty:
  *     first tick     — build indices + enumerate source file paths
- *     subsequent     — SOURCE_BATCH_SIZE source files per tick
+ *     subsequent     — as many source files as fit in TICK_SECONDS
  *   finalising       — one tick (sort + save)
  *
  * All PHP objects passed across the job boundary are encoded as plain arrays
@@ -53,11 +54,17 @@ use Vtinnovations\FileInspector\Service\UnusedFileScanner;
  */
 final class ScanJobRunner
 {
-    /** Upload files classified per AJAX tick. */
+    /** Upload files classified between two checks of the tick's time budget. */
     private const FILE_BATCH_SIZE = 500;
 
-    /** Source files scanned for uncertainty per AJAX tick. */
-    private const SOURCE_BATCH_SIZE = 25;
+    /**
+     * Seconds of work per AJAX tick (classification and source scanning). A time budget rather
+     * than a file count: every tick pays for a Contao boot plus loading and saving the job file,
+     * so a small fixed batch (it was 25 source files) turned a 4-second Deep scan of 16,000
+     * source files into ~650 requests and 6 minutes. 2 s keeps each request far below any
+     * max_execution_time.
+     */
+    private const TICK_SECONDS = 2.0;
 
     /** Hard cap on uncertainty reasons per file (mirrors UncertaintyAnalyser). */
     private const MAX_REASONS_PER_FILE = 5;
@@ -71,6 +78,7 @@ final class ScanJobRunner
         private readonly iterable $deepCollectors,
         private readonly FileSystemScanner $fileSystemScanner,
         private readonly FileRegistry $fileRegistry,
+        private readonly FolderReferenceResolver $folderResolver,
         private readonly CssDependencyResolver $cssResolver,
         private readonly SourceFileIterator $sourceFileIterator,
         private readonly UncertaintyPatternScanner $patternScanner,
@@ -158,6 +166,10 @@ final class ScanJobRunner
             }
         }
 
+        // Resolve folder UUIDs: when a DCA field references a folder, propagate
+        // the evidence to every file inside that folder.
+        [$evidenceMap, $evidenceTotals] = $this->folderResolver->resolveEncoded($evidenceMap, $evidenceTotals);
+
         // Buffer all upload-directory items (needed for multi-tick classification).
         $allItems = [];
 
@@ -175,7 +187,10 @@ final class ScanJobRunner
         $job->totalItems     = \count($allItems);
         $job->processedItems = 0;
         $job->batchOffset    = 0;
-        $job->phase          = ScanMode::Deep === $job->mode ? 'building_css' : 'scanning_files';
+        // CSS dependency resolution runs for both Normal and Deep modes: fonts,
+        // background images, and other assets referenced via CSS url()/@import
+        // must be resolved regardless of scan depth.
+        $job->phase          = 'building_css';
 
         return $job;
     }
@@ -185,7 +200,7 @@ final class ScanJobRunner
     /**
      * One tick: resolve CSS transitive dependencies via BFS.
      *
-     * CssDependencyResolver::resolve() never reads existing evidence items —
+     * CssDependencyResolver::resolveWithUncertainty() never reads existing evidence items —
      * it only counts them and appends new ReferenceEvidence instances — so the
      * stored (already-encoded) arrays are passed through untouched, and only
      * the newly-appended objects need encoding afterwards. This avoids
@@ -194,7 +209,19 @@ final class ScanJobRunner
      */
     private function tickBuildingCss(ScanJob $job): ScanJob
     {
-        $resolvedMap = $this->cssResolver->resolve($job->evidenceMap);
+        [$resolvedMap, $cssUncertainty] = $this->cssResolver->resolveWithUncertainty($job->evidenceMap);
+
+        // Unreferenced stylesheets and what only they load: UNCERTAIN, in the same wire
+        // format the Deep phase uses (it merges into this map rather than replacing it).
+        foreach ($cssUncertainty as $uuid => $reasons) {
+            $job->uncertaintyMap[$uuid] = array_map(static fn (UncertaintyReason $r): array => [
+                'reasonType'     => $r->reasonType,
+                'location'       => $r->location,
+                'snippet'        => $r->snippet,
+                'explanation'    => $r->explanation,
+                'candidateCount' => $r->candidateCount,
+            ], $reasons);
+        }
 
         foreach ($resolvedMap as $uuid => $items) {
             foreach ($items as $i => $item) {
@@ -215,7 +242,8 @@ final class ScanJobRunner
     // ── Phase: scanning_files ─────────────────────────────────────────────────
 
     /**
-     * One tick: classify FILE_BATCH_SIZE upload items.
+     * One tick: classify upload items for up to TICK_SECONDS, checking the
+     * clock every FILE_BATCH_SIZE items.
      *
      * Stamps 'uuid', 'status', and 'tec' (total evidence count) onto each
      * item in $job->allItems so that finalising can build ScanResult objects
@@ -225,18 +253,26 @@ final class ScanJobRunner
     {
         $pathToUuid = $this->fileRegistry->getPathToUuidMap();
         $offset     = $job->batchOffset;
-        $end        = min($offset + self::FILE_BATCH_SIZE, \count($job->allItems));
+        $end        = \count($job->allItems);
+        $deadline   = microtime(true) + self::TICK_SECONDS;
 
         for ($i = $offset; $i < $end; ++$i) {
+            if ($i > $offset && 0 === ($i - $offset) % self::FILE_BATCH_SIZE && microtime(true) >= $deadline) {
+                $end = $i;
+                break;
+            }
+
             $item = $job->allItems[$i];
             $uuid  = $pathToUuid[$item['rp']] ?? null;
             $evid  = null !== $uuid ? ($job->evidenceMap[$uuid] ?? []) : [];
             $total = null !== $uuid ? ($job->evidenceTotals[$uuid] ?? \count($evid)) : 0;
 
             $job->allItems[$i]['uuid']   = $uuid;
-            $job->allItems[$i]['status'] = [] !== $evid
-                ? FileStatus::Referenced->value
-                : FileStatus::NoReferencesFound->value;
+            $job->allItems[$i]['status'] = match (true) {
+                [] !== $evid                                        => FileStatus::Referenced->value,
+                null !== $uuid && isset($job->uncertaintyMap[$uuid]) => FileStatus::Uncertain->value,
+                default                                             => FileStatus::NoReferencesFound->value,
+            };
             $job->allItems[$i]['tec']    = $total;
         }
 
@@ -269,7 +305,7 @@ final class ScanJobRunner
      *     capture skip stats from the iterator.
      *
      *   Subsequent ticks:
-     *     Process SOURCE_BATCH_SIZE source files — read content, match patterns,
+     *     Process source files for up to TICK_SECONDS — read content, match patterns,
      *     accumulate rawReasons.
      *
      *   Final tick (batchOffset >= |sourceFiles|):
@@ -285,14 +321,15 @@ final class ScanJobRunner
         $total = \count($job->sourceFiles);
 
         if ($job->batchOffset < $total) {
-            $batch = array_slice($job->sourceFiles, $job->batchOffset, self::SOURCE_BATCH_SIZE);
+            $deadline = microtime(true) + self::TICK_SECONDS;
 
-            foreach ($batch as $filePath) {
-                $this->accumulateUncertaintyHits($job, $filePath);
-            }
+            // At least one file per tick, so progress is guaranteed even on a slow disk.
+            do {
+                $this->accumulateUncertaintyHits($job, $job->sourceFiles[$job->batchOffset]);
+                ++$job->batchOffset;
+            } while ($job->batchOffset < $total && microtime(true) < $deadline);
 
-            $job->batchOffset    += \count($batch);
-            $job->processedItems  = $job->batchOffset;
+            $job->processedItems = $job->batchOffset;
 
             return $job;
         }
@@ -436,7 +473,8 @@ final class ScanJobRunner
      */
     private function convertRawReasons(ScanJob $job): void
     {
-        $uncertaintyMap = [];
+        // Keep what the CSS phase already recorded; source-code reasons are added to it.
+        $uncertaintyMap = $job->uncertaintyMap;
 
         foreach ($job->rawReasons as $uuid => $hits) {
             if ([] === $hits) {
@@ -462,7 +500,7 @@ final class ScanJobRunner
                 ];
             }
 
-            $uncertaintyMap[$uuid] = $reasons;
+            $uncertaintyMap[$uuid] = array_merge($uncertaintyMap[$uuid] ?? [], $reasons);
         }
 
         $job->uncertaintyMap = $uncertaintyMap;
@@ -510,7 +548,7 @@ final class ScanJobRunner
                 (int) ($item['sz'] ?? 0),
                 new \DateTimeImmutable((string) ($item['mt'] ?? 'now')),
                 $status,
-                $uuid,
+                FileRegistry::realUuid($uuid), // synthetic key for unsynced files → null
                 $evidence,
                 $reasons,
                 $total,

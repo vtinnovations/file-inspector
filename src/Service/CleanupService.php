@@ -19,6 +19,7 @@ use Doctrine\DBAL\Connection;
 use Psr\Log\LoggerInterface;
 use Vtinnovations\FileInspector\Dto\CleanupResult;
 use Vtinnovations\FileInspector\Dto\SelectionSummary;
+use Vtinnovations\FileInspector\Scanner\LegacyPathEncoding;
 
 /**
  * Orchestrates all file-cleanup operations: selection validation, ZIP-export creation, and deletion.
@@ -75,9 +76,12 @@ final class CleanupService
      *   'invalidPaths' — list of paths that failed validation (for diagnostic display)
      *
      * @param array<string, string> $rawSelection
+     * @param int|null              $maxItems      Maximum files to accept; null = unlimited.
+     *                                             Defaults to MAX_BATCH_SIZE for the synchronous path;
+     *                                             the async delete runner passes null.
      * @return array{summary: SelectionSummary, invalidPaths: list<string>}
      */
-    public function buildSummary(array $rawSelection): array
+    public function buildSummary(array $rawSelection, ?int $maxItems = self::MAX_BATCH_SIZE): array
     {
         $uploadBase = realpath($this->projectDir . \DIRECTORY_SEPARATOR . $this->uploadPath);
 
@@ -91,8 +95,8 @@ final class CleanupService
         $processed     = 0;
 
         foreach ($rawSelection as $rawPath => $rawStatus) {
-            // Hard cap: reject anything beyond MAX_BATCH_SIZE silently.
-            if ($processed >= self::MAX_BATCH_SIZE) {
+            // Hard cap: reject anything beyond the batch limit silently.
+            if (null !== $maxItems && $processed >= $maxItems) {
                 $invalidPaths[] = (string) $rawPath;
                 continue;
             }
@@ -104,8 +108,8 @@ final class CleanupService
                 continue;
             }
 
-            $absolutePath = $this->projectDir . \DIRECTORY_SEPARATOR . str_replace('/', \DIRECTORY_SEPARATOR, $sanitised);
-            $realPath     = realpath($absolutePath);
+            // Also finds a Latin-1 named file that the scanner reported under its UTF-8 name.
+            $realPath = LegacyPathEncoding::realpath($this->projectDir, $sanitised);
 
             if (false === $realPath) {
                 $invalidPaths[] = (string) $rawPath;
@@ -211,15 +215,44 @@ final class CleanupService
         // The gated operation in this package: checked here, whatever checked before.
         $this->policy->mustAllow(EntitlementPolicy::CLEANUP);
 
-        $batchId    = $this->generateBatchId();
+        $batchId = $this->generateBatchId();
+
+        $this->logger->logBatchStart($batchId, $operator, $summary->totalCount, $summary->totalBytes);
+
+        $result = $this->deleteFileSlice($summary->files, $batchId, $operator);
+
+        $this->logger->logBatchEnd($batchId, $result->deletedCount, $result->failedCount, $result->totalBytesFreed);
+
+        $this->systemLogger?->info(sprintf(
+            'File Inspector: cleanup batch %s — %s file(s) deleted, %s failed, %s bytes freed (operator: %s).',
+            $batchId,
+            number_format($result->deletedCount),
+            number_format($result->failedCount),
+            number_format($result->totalBytesFreed),
+            '' !== $operator ? $operator : 'system',
+        ));
+
+        return $result;
+    }
+
+    /**
+     * Delete a slice of already-validated files.
+     *
+     * This is the inner loop extracted from {@see deleteFiles()} so that the async
+     * delete runner can call it per tick without re-logging batch boundaries.
+     *
+     * @param list<array{path: string, absolutePath: string, size: int, status: string}> $files
+     */
+    public function deleteFileSlice(array $files, string $batchId, string $operator): CleanupResult
+    {
+        $this->policy->mustAllow(EntitlementPolicy::CLEANUP);
+
         $deleted    = 0;
         $failed     = 0;
         $bytesFreed = 0;
         $errors     = [];
 
-        $this->logger->logBatchStart($batchId, $operator, $summary->totalCount, $summary->totalBytes);
-
-        foreach ($summary->files as $file) {
+        foreach ($files as $file) {
             $path    = $file['path'];
             $absPath = $file['absolutePath'];
             $size    = $file['size'];
@@ -281,18 +314,13 @@ final class CleanupService
             $bytesFreed += $size;
         }
 
-        $this->logger->logBatchEnd($batchId, $deleted, $failed, $bytesFreed);
-
-        $this->systemLogger?->info(sprintf(
-            'File Inspector: cleanup batch %s — %s file(s) deleted, %s failed, %s bytes freed (operator: %s).',
-            $batchId,
-            number_format($deleted),
-            number_format($failed),
-            number_format($bytesFreed),
-            '' !== $operator ? $operator : 'system',
-        ));
-
         return new CleanupResult($deleted, $failed, $bytesFreed, $errors);
+    }
+
+    /** Generate a unique batch ID for the deletion audit log. */
+    public function generateBatchId(): string
+    {
+        return bin2hex(random_bytes(8));
     }
 
     // ── Private helpers ───────────────────────────────────────────────────────
@@ -355,8 +383,9 @@ final class CleanupService
         }
     }
 
-    private function generateBatchId(): string
+    /** @return DeletionLogger */
+    public function getDeletionLogger(): DeletionLogger
     {
-        return bin2hex(random_bytes(8));
+        return $this->logger;
     }
 }

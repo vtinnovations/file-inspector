@@ -18,7 +18,7 @@ namespace Vtinnovations\FileInspector\Service;
  *
  * Contao's core-bundle hard-requires the GD extension, so GD itself is always present on any
  * working Contao install — but which of its optional codecs were compiled in is not guaranteed.
- * WebP and AVIF write support are detected via function_exists(); ICO needs nothing beyond GD
+ * WebP and AVIF write support are detected with a 1×1 test encode; ICO needs nothing beyond GD
  * (it's hand-assembled from GD-rendered PNGs, see ImageOptimizationService::writeIco()) and stays
  * GD-only by design — its multi-resolution packer has no Imagick equivalent worth chasing.
  *
@@ -53,6 +53,9 @@ final class ImageCapabilities
     ];
 
     /** @var array<string, bool> */
+    private array $gdEncodeCache = [];
+
+    /** @var array<string, bool> */
     private array $imagickReadCache = [];
 
     /** @var array<string, bool> */
@@ -60,12 +63,42 @@ final class ImageCapabilities
 
     public function supportsWebp(): bool
     {
-        return \function_exists('imagewebp');
+        return $this->gdCanEncode('imagewebp');
     }
 
     public function supportsAvif(): bool
     {
-        return \function_exists('imageavif');
+        return $this->gdCanEncode('imageavif');
+    }
+
+    /**
+     * Whether a GD encoder actually produces output, not just whether it exists: a GD build can
+     * expose imageavif() with the codec compiled out, and it then "succeeds" writing nothing.
+     * Offering such a format in the UI only to fail every conversion is worse than hiding it.
+     */
+    private function gdCanEncode(string $function): bool
+    {
+        if (isset($this->gdEncodeCache[$function])) {
+            return $this->gdEncodeCache[$function];
+        }
+
+        if (!\function_exists($function) || !\function_exists('imagecreatetruecolor')) {
+            return $this->gdEncodeCache[$function] = false;
+        }
+
+        $image = imagecreatetruecolor(1, 1);
+        ob_start();
+
+        try {
+            $ok = @$function($image);
+        } catch (\Throwable) {
+            $ok = false;
+        } finally {
+            $bytes = (string) ob_get_clean();
+            imagedestroy($image);
+        }
+
+        return $this->gdEncodeCache[$function] = false !== $ok && '' !== $bytes;
     }
 
     /** ICO output only needs GD, which is always present — see class docblock. */

@@ -84,6 +84,22 @@ final class ScanJobStore
             flock($fp, \LOCK_UN);
             fclose($fp);
         }
+
+        $this->refreshLock($job->id);
+    }
+
+    /**
+     * Saving happens after every progress step, so a job that is still working keeps its
+     * lock fresh. Without this a run longer than the stale-lock age looks abandoned, and a
+     * second run could start alongside it.
+     */
+    private function refreshLock(string $jobId): void
+    {
+        $lockPath = $this->lockPath();
+
+        if (is_file($lockPath) && trim((string) @file_get_contents($lockPath)) === $jobId) {
+            @touch($lockPath);
+        }
     }
 
     /**

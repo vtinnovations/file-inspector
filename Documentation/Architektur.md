@@ -154,6 +154,7 @@ innerhalb eines PHP-Zeitlimits bleibt (siehe §7).
 | `ContaoManager` | `Plugin` — registriert das Bundle und seine Routen beim Contao Manager |
 | `DependencyInjection` | `FileInspectorExtension` — lädt `services.yaml` |
 | `EventListener` | Rendert den Lizenzbereich unter Contao → Einstellungen und verarbeitet dessen Aktionen |
+| `Cron` | `EditionUpkeepCron` — der stündliche Contao-Cron-Job, der die Lizenz erneut prüft, sobald ihre eigene signierte Frist dies vorsieht |
 | `Runner` | Orchestriert einen vollständigen *synchronen* Scan (Normal oder Deep); liefert einen `ScanReport` |
 | `Job` | Das *asynchrone* Gegenstück — `ScanJob` (Zustand), `ScanJobStore` (Dateipersistenz + Sperre), `ScanJobRunner` (ein Stapel pro Tick) |
 | `Collector` | Liefert `FileReference`-Objekte (UUID + Beleg) aus einer Referenzquelle |
@@ -174,14 +175,24 @@ Zwei Scan-Modi stehen zur Auswahl, vor jedem Scan von der Bedienperson wählbar
 
 ### `ScanMode::Normal` (`normal`)
 
-Sammelt UUID-Referenzen ausschließlich aus der Datenbank:
+Sammelt Referenzen aus der Datenbank und aus den Templates des Projekts:
 
 1. **DCA-Dateifelder** — jede `tl_*`-Tabellenspalte mit `inputType: fileTree` oder
-   `eval.files` / `eval.filesOnly`.
+   `eval.files` / `eval.filesOnly` (UUID-Werte).
 2. **HTML-/Textinhaltsspalten** — Muster für Contao-Einfügemarken, HTML-Attribute
-   (`src`/`href`/`data-*`), CSS-`url()`-Aufrufe und bare Upload-Pfade.
+   (`src`/`href`/`data-*`), CSS-`url()`-Aufrufe und bare Upload-Pfade. Gefundene Pfade
+   werden vor dem Abgleich dekodiert (HTML-Entities, Prozent-Kodierung wie `%20` oder
+   `%C3%BC`); Werte in Anführungszeichen dürfen Leerzeichen enthalten.
+3. **Pfade in allen übrigen Datenbankspalten** — einfache Textfelder, serialisierte und
+   JSON-Werte, Dateifelder, die einen Pfad statt einer UUID enthalten, sowie Spalten ohne
+   DCA. Log-, Versions- und Sitzungstabellen werden übersprungen.
+4. **Templates und Projektcode** — fest eingetragene Upload-Pfade in `templates/`, `contao/`,
+   `src/` und `config/` (`vendor/` nur im Deep Scan).
 
-Kein Durchsuchen von Quelldateien. Einzeldurchlauf, Speicherverbrauch proportional zur
+Referenzen auf Ordner werden auf die enthaltenen Dateien übertragen, und referenzierte
+CSS-Dateien ziehen ihre `@import`-/`url()`-Abhängigkeiten nach (§10).
+
+Kein Durchsuchen sonstiger Quelldateien. Einzeldurchlauf, Speicherverbrauch proportional zur
 Belegkarte und zur Anzahl der Dateiverwaltungs-Zeilen. Auf jeder Lizenzstufe verfügbar,
 einschließlich der kostenlosen.
 
@@ -230,8 +241,10 @@ Schleifeniteration klassifiziert und verworfen.
 |---|---|---|
 | `DcaFileReferenceCollector` | `fi.collector.normal` | DCA-`fileTree`- / Dateifeldspalten in jeder `tl_*`-Tabelle |
 | `ContentFileReferenceCollector` | `fi.collector.normal` | HTML-/Textspalten in der Datenbank (Einfügemarken, HTML-Attribute, CSS-`url()`, bare Pfade) |
+| `DatabasePathReferenceCollector` | `fi.collector.normal` | Upload-Pfade in allen übrigen Textspalten aller Tabellen (Pfad als ganzer Wert, serialisierte/JSON-Werte werden entpackt); Belegtyp `db_path` |
+| `TemplateFileReferenceCollector` | `fi.collector.normal` | Fest eingetragene Upload-Pfade in `templates/`, `contao/`, `src/` und `config/` |
 
-Beide Collectoren — wie jeder andere Collector im Bundle — deduplizieren Belege anhand
+Alle Collectoren — wie jeder andere Collector im Bundle — deduplizieren Belege anhand
 ihrer Signatur (Tabelle, Spalte, Datensatz-ID, Treffertyp), sodass dieselbe Stelle nie
 doppelt gezählt wird, selbst wenn zwei Regex-Familien zufällig übereinstimmen.
 
@@ -309,7 +322,10 @@ gibt die Sperre frei. `start` und `cancel` erfordern ein gültiges Contao-CSRF-T
 
 Eine Sperrdatei verhindert, dass zwei Scans gleichzeitig laufen; eine erneute
 `start`-Anfrage wird abgelehnt, solange die Sperre besteht und nicht veraltet ist. Eine
-Sperre gilt nach 30 Minuten als veraltet und wird automatisch freigegeben. Job-Dateien
+Sperre wird nach jedem abgeschlossenen Tick erneuert, sodass ein langer Scan sie behält;
+eine 30 Minuten lang unberührte Sperre (ein abgebrochener Scan, z. B. ein geschlossener
+Tab) gilt als veraltet und wird automatisch freigegeben. Lösch- und
+Wiederherstellungsaufträge verwenden eigene Sperren nach derselben Regel. Job-Dateien
 werden nach 2 Stunden automatisch bereinigt.
 
 ### Job-Serialisierung
@@ -380,22 +396,34 @@ Upload-Verzeichnis aufgebaut (bereits minifizierte `*.min.css`-Dateien und Datei
 haben). Eine Breitensuche ausgehend von jeder bereits referenzierten CSS-/SCSS-/
 Less-Datei markiert alle transitiv erreichbaren Abhängigkeiten als referenziert.
 
+Ein Stylesheet, auf das nichts verweist, das aber Dateien aus dem Upload-Verzeichnis lädt,
+könnte trotzdem auf einem Weg geladen werden, den kein Collector sieht (z. B. aus einem
+Bundle). Es gilt deshalb weder als verwendet noch als unbenutzt: Es selbst und jede Datei,
+die *nur* darüber erreichbar ist, werden in beiden Scan-Modi als `UNCERTAIN` eingestuft
+(Gründe `unreferenced_stylesheet` und `via_unreferenced_stylesheet`) und so vor dem
+Löschen geprüft.
+
 ---
 
 ## 11. Ignorierregeln
 
 Konfigurierbar über die Backend-Seite **Ignorierregeln** (Pro-Stufe).
 
-**Ignorierte Ordner** — Ordnernamen relativ zur Upload-Wurzel. Eine Datei unter
-`files/archive/alt.jpg` wird übersprungen, wenn `archive` in der Liste steht. Standard:
-`archive`, `backup`, `import`, `old`, `legacy`.
+**Ignorierte Ordner** — Ordnerregeln, Groß-/Kleinschreibung egal. Ein einfacher Name
+(`archive`, `alte Bilder`) überspringt jeden Ordner dieses Namens in jeder Tiefe:
+`files/archive/alt.jpg` und `files/2024/Archive/a.jpg` werden beide übersprungen, wenn
+`archive` in der Liste steht. Ein Pfad (`Bilder/Archiv`) überspringt genau diesen Ordner
+unterhalb der Upload-Wurzel. Standard: `archive`, `backup`, `import`, `old`, `legacy`.
 
-**Ignorierte Dateiendungen** — Endungen ohne führenden Punkt. Standard: `php`, `phar`,
-`phtml`.
+**Ignorierte Dateiendungen** — Endungen ohne führenden Punkt, Groß-/Kleinschreibung egal.
+Eine Regel mit Punkt (`tar.gz`) wird mit entsprechend vielen Namensteilen am Ende
+verglichen. Standard: `php`, `phar`, `phtml`.
 
-Beide Achsen unterstützen exakte Übereinstimmung sowie Glob-Muster (`*`, `?`, `[…]`);
-reguläre Ausdrücke werden nicht unterstützt. Eingaben werden vor dem Speichern validiert
-(u. a. Ablehnung von `..`, führendem `/`, Nullbytes und unzulässigen Zeichen).
+Glob-Muster (`*`, `?`, `[…]`) gelten je Ordnername und je Endung; reguläre Ausdrücke werden
+nicht unterstützt. Eingaben werden vor dem Speichern normalisiert (ein eingetipptes
+`files/`-Präfix, führende oder abschließende Schrägstriche und führende Punkte werden
+entfernt) und validiert (`..`-Segmente und Steuerzeichen werden abgelehnt; Ordnerregeln
+dürfen Leerzeichen und Umlaute enthalten).
 
 Ignorierte Dateien werden aus jedem Scan-Modus und jedem Ergebnis vollständig
 ausgeschlossen — sie werden nicht einmal als Ergebnis erfasst.
@@ -410,6 +438,13 @@ Jeder über die Oberfläche übermittelte Pfad wird vor jeder Dateisystemänderu
 (Pfad-Eingrenzung auf das Upload-Verzeichnis, Ablehnung von Traversierung und
 symbolischen Links, Typprüfung, feste Höchstzahl an Dateien pro Vorgang). Diese Prüfungen
 werden unmittelbar vor jeder einzelnen Löschoperation erneut durchgeführt.
+
+Der vom Browser gesendete Status wird nie allein vertraut: Unmittelbar vor dem Löschen
+ermittelt jeder Löschweg (direktes Löschen, Bestätigung bei Exportieren & Löschen und der
+asynchrone Löschauftrag) die aktuellen Referenzen mit den Collectoren des Normal-Scans neu.
+Eine ausgewählte Datei, die *jetzt* referenziert wird — weil die Ergebnisseite veraltet ist
+oder die Datei nach dem Scan in Verwendung genommen wurde —, bleibt erhalten, und die
+Bedienperson erfährt, wo sie verwendet wird.
 
 ### Direktes Löschen
 
@@ -448,7 +483,10 @@ Download, der auf die Datei verwiesen hat, weiterhin funktioniert.
 
 **Wiederherstellung und Konflikte.** Belegt bereits eine Datei den ursprünglichen Pfad,
 bietet die Wiederherstellung eine Auswahl zwischen **Ersetzen** und **Überspringen** pro
-Datei (mit einer „Für alle anwenden“-Option). Die Wiederherstellung ist absichtlich
+Datei (mit einer „Für alle anwenden“-Option). **Ersetzen** zerstört die überschriebene
+Datei nie: Sie wird samt ihrem Dateimanager-Eintrag zuerst in den Papierkorb verschoben
+(markiert als „durch Wiederherstellung ersetzt“) und an ihren Platz zurückgelegt, falls die
+Wiederherstellung danach fehlschlägt. Die Wiederherstellung ist absichtlich
 **nicht** an die Pro-Lizenz gebunden — Nutzerinnen und Nutzer müssen ihre eigenen Dateien
 immer wiederherstellen können.
 
@@ -490,8 +528,8 @@ Zwei unabhängige Grenzen gelten gleichzeitig:
 1. **Feste Obergrenze** — maximal 50 gespeicherte Scans; die ältesten werden zuerst
    entfernt.
 2. **Alterrichtlinie** — ein von der Bedienperson konfigurierbares Höchstalter in Tagen
-   (Pro-Stufe, über die Verlaufsseite einstellbar); deaktiviert, wenn kein Wert gesetzt
-   ist.
+   (Pro-Stufe, über die Verlaufsseite einstellbar); bei einer Neuinstallation aktiv mit
+   30 Tagen und dort abschaltbar.
 
 Der zuletzt gespeicherte Scan wird von keiner der beiden Richtlinien jemals entfernt —
 so kann der Verlauf nach einer langen Pause zwischen Scans nicht vollständig leer werden.
@@ -509,7 +547,11 @@ Nur Leerzeichen- und Kommentar-Minifizierung wird durchgeführt (über
 das Verhalten ändern könnten. Vor jedem Überschreiben wird eine Sicherungskopie der
 Originaldatei angelegt, sodass eine fehlerhafte Minifizierung manuell rückgängig gemacht
 werden kann. Eine Datei, die der Minifizierer nicht verkleinern kann, bleibt unangetastet
-und wird als „übersprungen“ gezählt.
+und wird als „übersprungen“ gezählt. Da der Minifizierer seine Eingabe nicht parst, läuft
+vorher eine konservative Strukturprüfung (ausgeglichene Klammern; Strings, Kommentare,
+Template-Literale und reguläre Ausdrücke werden übersprungen). Eine Datei, die fehlerhaft
+aussieht, wird nicht minifiziert, und die Bedienperson erfährt, welche Datei in welcher
+Zeile betroffen ist.
 
 Das Schreiben erfolgt über eine temporäre Datei mit anschließendem atomarem Umbenennen,
 sodass bei einem Abbruch während des Schreibvorgangs nie eine halb geschriebene Datei

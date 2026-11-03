@@ -13,34 +13,31 @@ declare(strict_types=1);
 
 namespace Vtinnovations\FileInspector\Service;
 
+use Vtinnovations\FileInspector\DeepScan\CssAssetReference;
 use Vtinnovations\FileInspector\DeepScan\DependencyGraph;
 use Vtinnovations\FileInspector\Dto\ReferenceEvidence;
+use Vtinnovations\FileInspector\Dto\UncertaintyReason;
 
 /**
  * Post-processing step that applies CSS dependency transitivity to the
  * evidence map produced by the reference collectors.
  *
- * Algorithm (BFS over the dependency graph):
+ * Two passes over the dependency graph (BFS, a shared visited set prevents cycles):
  *
- *   1. Seed a queue with every CSS/SCSS/Less file that is already present
- *      in $evidenceMap (i.e. directly referenced by the database or by source
- *      code found during the deep scan).
- *   2. For each queued CSS file, fetch its direct dependencies from
- *      DependencyGraph.
- *   3. For each dependency, resolve its UUID through the FileRegistry path→UUID
- *      map and add it to $evidenceMap with evidence that records:
- *        • the source CSS file and line number
- *        • the original CSS token (url(...) / @import …)
- *        • the full dependency chain from the first referenced CSS root
- *   4. If a dependency is itself a CSS file, enqueue it for further traversal.
- *   5. Repeat until the queue is empty (visited set prevents re-processing).
+ *   1. Confirmed: start from every CSS/SCSS/Less file already in $evidenceMap
+ *      (referenced by the database, a template or source code). Every asset
+ *      reachable from one gets ReferenceEvidence recording the source CSS file,
+ *      line, original token and — for transitive hops — the chain. It is
+ *      REFERENCED.
+ *   2. Unconfirmed: every remaining stylesheet that loads upload-dir assets.
+ *      Nothing references it, yet it may be loaded in a way no collector sees
+ *      ($GLOBALS['TL_CSS'] in a bundle, a CDN rule, …). Calling it and its
+ *      assets REFERENCED would make unused CSS impossible to clean up; calling
+ *      them unreferenced could break a site. They become UNCERTAIN instead:
+ *      shown for review, never silently offered as safe to delete.
  *
- * Only assets whose owning CSS file is transitively reachable from a directly
- * referenced CSS file are marked; CSS files that are never referenced by
- * anything are not traversed, so their dependencies are not added to the map.
- *
- * Evidence is capped at MAX_EVIDENCE_PER_FILE items per UUID (same cap that
- * UnusedFileScanner applies during initial collection).
+ * Evidence and reasons are capped at MAX_EVIDENCE_PER_FILE items per file
+ * (same cap that UnusedFileScanner applies during initial collection).
  */
 final class CssDependencyResolver
 {
@@ -53,7 +50,19 @@ final class CssDependencyResolver
     }
 
     /**
-     * Enrich $evidenceMap with transitively-referenced assets.
+     * Enrich $evidenceMap with transitively-referenced assets (pass 1 only).
+     *
+     * @param array<string, list<ReferenceEvidence>> $evidenceMap uuid => evidence list
+     * @return array<string, list<ReferenceEvidence>>             enriched map
+     */
+    public function resolve(array $evidenceMap): array
+    {
+        return $this->resolveWithUncertainty($evidenceMap)[0];
+    }
+
+    /**
+     * Both passes: the enriched evidence map, plus uncertainty reasons for every
+     * unreferenced stylesheet and for assets reachable only through one.
      *
      * Existing evidence lists are treated as opaque: this method only counts
      * them (for the per-file cap) and appends new ReferenceEvidence instances
@@ -61,18 +70,17 @@ final class CssDependencyResolver
      * store evidence in a non-object wire format (see ScanJobRunner) may rely
      * on this and pass those lists through undecoded.
      *
-     * @param array<string, list<ReferenceEvidence>> $evidenceMap  uuid => evidence list
-     * @return array<string, list<ReferenceEvidence>>              enriched map
+     * @param array<string, list<ReferenceEvidence>> $evidenceMap uuid => evidence list
+     * @return array{0: array<string, list<ReferenceEvidence>>, 1: array<string, list<UncertaintyReason>>}
      */
-    public function resolve(array $evidenceMap): array
+    public function resolveWithUncertainty(array $evidenceMap): array
     {
         $pathToUuid = $this->fileRegistry->getPathToUuidMap();
         $uuidToPath = array_flip($pathToUuid); // built once; O(n) not O(n*m)
+        $visited    = [];
 
-        $queue   = []; // CSS file paths pending traversal
-        $visited = []; // cycle-prevention: path => true
-
-        // Seed: every CSS/SCSS/Less file that is already referenced.
+        // Pass 1 — stylesheets something actually references.
+        $queue = [];
         foreach ($evidenceMap as $uuid => $_) {
             $path = $uuidToPath[$uuid] ?? null;
             if (null !== $path && $this->isCss($path)) {
@@ -80,6 +88,74 @@ final class CssDependencyResolver
             }
         }
 
+        $this->walk($queue, $visited, $pathToUuid, function (string $targetUuid, CssAssetReference $dep, string $cssPath) use (&$evidenceMap): void {
+            $evidenceMap[$targetUuid] ??= [];
+
+            if (\count($evidenceMap[$targetUuid]) < UnusedFileScanner::MAX_EVIDENCE_PER_FILE) {
+                $evidenceMap[$targetUuid][] = new ReferenceEvidence(
+                    $cssPath,
+                    'css_dependency',
+                    $dep->line,
+                    $this->buildMatchedValue($dep->rawValue, $dep->targetPath),
+                    $dep->referenceType,
+                );
+            }
+        });
+
+        // Pass 2 — stylesheets nothing references, and what only they load.
+        $uncertainty = [];
+        foreach ($this->graph->getAllSourcePaths() as $cssPath) {
+            $cssUuid = $pathToUuid[$cssPath] ?? null;
+
+            if (isset($visited[$cssPath]) || null === $cssUuid || isset($evidenceMap[$cssUuid])) {
+                continue;
+            }
+
+            $uncertainty[$cssUuid][] = new UncertaintyReason(
+                'unreferenced_stylesheet',
+                $cssPath,
+                basename($cssPath),
+                $this->lang(
+                    'rsn_unreferenced_stylesheet',
+                    'Nothing references this stylesheet, so it may be unused. It could still be loaded in a way File Inspector cannot detect (for example from a bundle). Check before deleting.',
+                ),
+            );
+
+            $this->walk([$cssPath], $visited, $pathToUuid, function (string $targetUuid, CssAssetReference $dep, string $source) use (&$evidenceMap, &$uncertainty): void {
+                if (isset($evidenceMap[$targetUuid])
+                    || \count($uncertainty[$targetUuid] ?? []) >= UnusedFileScanner::MAX_EVIDENCE_PER_FILE) {
+                    return;
+                }
+
+                $uncertainty[$targetUuid][] = new UncertaintyReason(
+                    'via_unreferenced_stylesheet',
+                    $source . ':' . $dep->line,
+                    $dep->rawValue,
+                    sprintf(
+                        $this->lang(
+                            'rsn_via_unreferenced_stylesheet',
+                            'Only used by the stylesheet "%s", which nothing references. If that stylesheet is unused, this file is too.',
+                        ),
+                        basename($source),
+                    ),
+                );
+            });
+        }
+
+        return [$evidenceMap, $uncertainty];
+    }
+
+    /**
+     * BFS from $queue, calling $onDependency(targetKey, dependency, sourceCss) for every
+     * dependency that is a file under the upload directory.
+     *
+     * @param list<string>                                 $queue
+     * @param array<string, true>                          $visited
+     * @param array<string, string>                        $pathToUuid
+     * @param callable(string, CssAssetReference, string): void $onDependency
+     */
+    private function walk(array $queue, array &$visited, array $pathToUuid, callable $onDependency): void
+    {
         while ([] !== $queue) {
             $cssPath = array_shift($queue);
 
@@ -92,33 +168,21 @@ final class CssDependencyResolver
             foreach ($this->graph->getDependencies($cssPath) as $dep) {
                 $targetUuid = $pathToUuid[$dep->targetPath] ?? null;
 
-                if (null === $targetUuid) {
-                    // Asset is not registered in tl_files — cannot be classified.
-                    continue;
+                if (null !== $targetUuid) {
+                    $onDependency($targetUuid, $dep, $cssPath);
                 }
 
-                if (!isset($evidenceMap[$targetUuid])) {
-                    $evidenceMap[$targetUuid] = [];
-                }
-
-                if (\count($evidenceMap[$targetUuid]) < UnusedFileScanner::MAX_EVIDENCE_PER_FILE) {
-                    $evidenceMap[$targetUuid][] = new ReferenceEvidence(
-                        $cssPath,
-                        'css_dependency',
-                        $dep->line,
-                        $this->buildMatchedValue($dep->rawValue, $dep->targetPath),
-                        $dep->referenceType,
-                    );
-                }
-
-                // Enqueue CSS dependencies for transitive traversal.
                 if ($this->isCss($dep->targetPath) && !isset($visited[$dep->targetPath])) {
                     $queue[] = $dep->targetPath;
                 }
             }
         }
+    }
 
-        return $evidenceMap;
+    /** Backend language when loaded (explanations are shown in the UI); English otherwise. */
+    private function lang(string $key, string $fallback): string
+    {
+        return $GLOBALS['TL_LANG']['FI'][$key] ?? $fallback;
     }
 
     // -------------------------------------------------------------------------

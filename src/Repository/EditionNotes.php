@@ -27,7 +27,7 @@ namespace Vtinnovations\FileInspector\Repository;
 final class EditionNotes
 {
     /** The only keys this file owns. Anything else found on disk is discarded. */
-    private const FIELDS = ['verified_at', 'last_paid_package'];
+    private const FIELDS = ['verified_at', 'last_paid_package', 'attempted_at'];
 
     private readonly string $path;
     private readonly string $legacyPath;
@@ -59,19 +59,37 @@ final class EditionNotes
     }
 
     /**
-     * True when a previous verification is older than $maxAge. False when nothing has ever been
-     * verified — there is no cache to refresh, so the background re-check does not apply.
+     * Whether enough time has passed since the last unattended attempt to make another one.
+     *
+     * A throttle, not a deadline: whether a re-check is *due* is decided by the signed record. This
+     * only keeps a vendor outage from turning into one request per page, and a failed attempt from
+     * being retried immediately.
+     *
+     * A timestamp in the future is treated as no attempt at all. It cannot have happened, so the
+     * only way it gets there is someone writing it — and reading it back as "just attempted" would
+     * make this file a way to switch the re-check off permanently.
      */
-    public function isStale(int $maxAge): bool
+    public function mayAttempt(int $minGap): bool
     {
-        $verifiedAt = $this->verifiedAt();
+        $attemptedAt = (int) ($this->data()['attempted_at'] ?? 0);
+        $now         = time();
 
-        return 0 !== $verifiedAt && (time() - $verifiedAt) > $maxAge;
+        if ($attemptedAt > $now) {
+            return true;
+        }
+
+        return ($now - $attemptedAt) >= $minGap;
+    }
+
+    /** Notes that the vendor was asked, whatever the answer turns out to be. */
+    public function recordAttempt(): void
+    {
+        $this->write(['attempted_at' => time()] + $this->data());
     }
 
     public function recordVerification(string $package): void
     {
-        $fields = ['verified_at' => time()];
+        $fields = ['verified_at' => time(), 'attempted_at' => time()];
 
         // Never overwritten by the free package a lapsed record is re-issued on.
         if ('' !== $package && 'free' !== $package) {

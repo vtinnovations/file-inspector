@@ -32,6 +32,10 @@ $L['landing_desc']              = 'Durchsucht das Upload-Verzeichnis und verglei
 $L['mode_pill_fast']            = 'Empfohlen';
 $L['mode_pill_slow']            = 'Gründlich';
 $L['mode_pill_pro']             = '🔒 Pro';
+$L['mode_normal_label']           = 'Normaler Scan';
+$L['mode_deep_label']             = 'Deep Scan';
+$L['mode_normal_desc']            = 'Prüft Dateifelder, Seiteninhalte, Templates, Ihren eigenen Code, Stylesheets und alle übrigen Datenbankfelder, die eine Datei nennen. Schnell und sicher auch für große Websites.';
+$L['mode_deep_desc']              = 'Durchsucht zusätzlich PHP-, Twig-, JS-, CSS- und weitere Quelldateien, auch nach dynamischen Referenzen. Langsamer, findet aber mehr.';
 $L['btn_start_scan']            = '▶ Scan starten';
 $L['sync_scanning']             = 'Dateien werden gescannt…';
 
@@ -52,7 +56,7 @@ $L['info_intro']                = 'Der File Inspector verwendet <strong>statisch
 $L['info_status_referenced']    = 'Referenziert';
 $L['info_status_referenced_desc'] = 'Mindestens eine bestätigte Referenz wurde gefunden: ein DCA-Dateiauswahl-Feld, ein Insert-Tag, ein HTML-Attribut, ein CSS-<code>url()</code> oder <code>@import</code> oder ein wörtlicher Pfad in einer Quelldatei. Diese Dateien sollten <strong>nicht</strong> gelöscht werden.';
 $L['info_status_uncertain']     = 'Unsicher';
-$L['info_status_uncertain_desc'] = 'Es wurde keine bestätigte Referenz gefunden, aber der Dateiname (oder ein partieller Pfad) erscheint im Quellcode in einem <strong>dynamischen oder mehrdeutigen</strong> Kontext, der statisch nicht aufgelöst werden kann. Bitte manuell prüfen, bevor Sie handeln.';
+$L['info_status_uncertain_desc'] = 'Es wurde keine bestätigte Referenz gefunden, aber es gibt Hinweise, dass die Datei noch verwendet wird — zum Beispiel erscheint ihr Name im Quellcode in einem <strong>dynamischen oder mehrdeutigen</strong> Kontext, oder es handelt sich um ein Stylesheet (bzw. eine davon geladene Schrift oder Grafik), das auf eine für den Scanner unsichtbare Weise eingebunden sein könnte. Unter <em>Details</em> steht der genaue Grund; bitte manuell prüfen, bevor Sie handeln.';
 $L['info_status_no_refs']       = 'Keine Referenzen gefunden';
 $L['info_status_no_refs_desc']  = 'Es wurde keinerlei Referenz erkannt. Diese Dateien sind die primären Löschkandidaten — dennoch wird eine abschließende manuelle Prüfung vor dem Entfernen empfohlen.';
 $L['info_cannot_detect']        = '<strong>Der Scanner kann nicht erkennen:</strong>';
@@ -93,7 +97,7 @@ $L['btn_delete_ellipsis']       = '🗑 Löschen';
 
 // ─── Uncertain warning box ────────────────────────────────────────────────
 $L['warning_uncertain_label']   = 'UNSICHER';
-$L['warning_uncertain_rest']    = 'Datei(en) in Ihrer Auswahl. Diese erscheinen im Quellcode dynamisch — das Löschen kann Ihre Anwendung beschädigen.';
+$L['warning_uncertain_rest']    = 'Datei(en) in Ihrer Auswahl. Diese werden möglicherweise noch auf eine Weise verwendet, die der Scanner nicht bestätigen kann — das Löschen kann Ihre Website beschädigen.';
 
 // ─── Table headers ────────────────────────────────────────────────────────
 $L['th_toggle_all']             = 'Alle umschalten';
@@ -105,6 +109,7 @@ $L['th_status']                 = 'Status';
 // ─── Ergebnisbereich & Berichtskopf ────────────────────────────────────────
 $L['results_section_title']     = 'Ergebnisse';
 $L['results_section_of']        = 'Dateien';
+$L['results_show_all']          = 'Alle %s Dateien anzeigen (%s weitere)';
 $L['cb_select_file']            = '%s auswählen';
 $L['docket_eyebrow']            = 'File Inspector — Scan-Bericht';
 $L['docket_scan_label']         = 'Scan';
@@ -123,7 +128,7 @@ $L['rsn_capped']                = '⋯ auf %d Gründe begrenzt';
 
 // ─── Results legend ───────────────────────────────────────────────────────
 $L['legend_referenced']         = 'Bestätigte Referenz gefunden — nicht löschen.';
-$L['legend_uncertain']          = 'Erscheint dynamisch im Quellcode — vor dem Löschen prüfen.';
+$L['legend_uncertain']          = 'Möglicherweise in Verwendung, aber nicht bestätigt — siehe Details, vor dem Löschen prüfen.';
 $L['legend_no_refs']            = 'Keine Referenz erkannt — Löschkandidat.';
 
 // ─── About / limitations panel (results page) ────────────────────────────
@@ -213,12 +218,15 @@ $L['msg_some_excluded']             = '%d ausgewählte(s) Element(e) wurden übe
 $L['msg_files_deleted']             = '%d Datei(en) (%s) in den Papierkorb verschoben.';
 $L['msg_files_deleted_export']      = '%d Datei(en) (%s) in den Papierkorb verschoben. Vor dem Löschen wurde ein ZIP-Export heruntergeladen.';
 $L['msg_files_delete_failed']       = '%d Datei(en) konnten nicht gelöscht werden. Details finden Sie im Löschprotokoll unter var/log/file_inspector/deletions.log.';
+$L['msg_in_use_kept']               = '%d ausgewählte Datei(en) wurden nicht gelöscht, weil sie inzwischen verwendet werden: %s. Führen Sie einen neuen Scan aus, um den aktuellen Stand zu sehen.';
+$L['msg_in_use_more']               = '… und %d weitere';
 $L['msg_minify_no_selection']       = 'Keine Dateien ausgewählt. Es wurde nichts minifiziert.';
 $L['msg_minify_no_valid']           = 'Es sind keine gültigen CSS-/JS-Dateien in der Auswahl verblieben (sie wurden möglicherweise bereits entfernt).';
 $L['msg_minify_some_excluded']      = '%d ausgewählte(s) Element(e) wurden übersprungen (keine CSS-/JS-Datei, außerhalb des Upload-Verzeichnisses, über dem Stapellimit oder bereits entfernt).';
 $L['msg_minify_done']               = '%d Datei(en) minifiziert, %s eingespart.';
 $L['msg_minify_skipped']            = '%d Datei(en) waren bereits minimal und wurden nicht verändert.';
 $L['msg_minify_some_failed']        = '%d Datei(en) konnten nicht minifiziert werden. Details finden Sie im Protokoll unter var/log/file_inspector/minify.log.';
+$L['msg_minify_broken']             = '%s wurde nicht minifiziert, weil die Datei fehlerhaft aussieht (%s). Bitte die Datei korrigieren und erneut versuchen.';
 $L['msg_images_no_selection']       = 'Keine Dateien ausgewählt. Es wurde nichts konvertiert.';
 $L['msg_images_no_target']          = 'Bitte wählen Sie ein Zielformat aus.';
 $L['msg_images_no_valid']           = 'Es sind keine gültigen Bilddateien in der Auswahl verblieben (sie befinden sich möglicherweise bereits im Zielformat, wurden bereits entfernt oder liegen außerhalb des Upload-Verzeichnisses).';
@@ -240,13 +248,12 @@ $L['msg_scan_tick_failed']          = 'Der Scan ist unerwartet fehlgeschlagen; b
 
 // ─── Validierungsfehler für Ignorierregeln ────────────────────────────────────
 $L['val_path_traversal']            = 'Pfad-Traversierung nicht erlaubt';
-$L['val_no_leading_slash']          = 'Darf nicht mit / beginnen';
-$L['val_null_byte']                 = 'Ungültiges Zeichen (Null-Byte)';
-$L['val_folder_too_long']           = 'Zu lang (max. 128 Zeichen)';
-$L['val_folder_chars']              = 'Ungültige Zeichen — erlaubt: Buchstaben, Ziffern, -, _, ., *, ?, [, ]';
+$L['val_folder_too_long']           = 'Zu lang (max. %d Zeichen)';
 $L['val_ext_empty']                 = 'Erweiterung darf nicht leer sein';
-$L['val_ext_too_long']              = 'Zu lang (max. 20 Zeichen)';
-$L['val_ext_chars']                 = 'Ungültige Zeichen — erlaubt: Buchstaben, Ziffern, -, _, *, ?';
+$L['val_ext_too_long']              = 'Zu lang (max. %d Zeichen)';
+$L['val_folder_empty']              = 'Ordner darf nicht leer sein';
+$L['val_control_char']              = 'Ungültiges Zeichen (Steuerzeichen)';
+$L['val_ext_chars']                 = 'Ungültige Zeichen — erlaubt: Buchstaben, Ziffern, -, _, *, ?, [ ] und Punkte zwischen Teilen (z. B. tar.gz)';
 
 // ─── Scan Detail page ─────────────────────────────────────────────────────
 $L['detail_title']              = 'Scan #%d';
@@ -262,7 +269,7 @@ $L['detail_stat_total_sub']     = 'gescannt im Upload-Verzeichnis';
 $L['detail_stat_referenced']    = 'Referenziert';
 $L['detail_stat_referenced_sub'] = 'bestätigte Referenzen gefunden';
 $L['detail_stat_uncertain']     = 'Unsicher';
-$L['detail_stat_uncertain_sub'] = 'dynamische/mehrdeutige Referenzen';
+$L['detail_stat_uncertain_sub'] = 'mögliche Referenzen — erst prüfen';
 $L['detail_stat_no_refs']       = 'Keine Referenzen gefunden';
 $L['detail_stat_no_refs_sub']   = 'Kandidaten zur Prüfung';
 $L['detail_stat_savings']       = 'Einsparpotenzial';
@@ -338,6 +345,8 @@ $L['ev_kind_html_attribute']  = 'Im Seiteninhalt verlinkt oder eingebettet';
 $L['ev_kind_css_url']         = 'Aus einem Stylesheet referenziert';
 $L['ev_kind_css_import']      = 'Von einem Stylesheet importiert';
 $L['ev_kind_bare_path']       = 'Über den Dateipfad erwähnt';
+$L['ev_kind_db_path']         = 'Als Dateipfad in einem Datenbankfeld gespeichert';
+$L['ev_kind_db_uuid']         = 'Über die UUID in einem Datenbankfeld gespeichert';
 $L['ev_kind_default']         = 'Referenz gefunden';
 $L['ev_kind_in_source']       = '%s (in einer Template-/Quelldatei)';
 
@@ -415,8 +424,8 @@ $L['settings_empty_ext_notice']  = 'Keine Einträge — alle Dateitypen werden g
 $L['settings_add_folder']        = 'Ordnername oder Muster hinzufügen…';
 $L['settings_add_ext']           = 'Dateiendung hinzufügen (ohne Punkt)…';
 $L['settings_add_btn']           = '+ Hinzufügen';
-$L['settings_folders_desc']      = 'Ein Ordnername pro Eintrag, abgeglichen mit dem ersten Segment des upload-relativen Pfades (z. B. <code>archive</code> überspringt <code>files/archive/**</code>). Wildcard-Muster werden unterstützt.';
-$L['settings_extns_desc']        = 'Endungen <strong>ohne</strong> führenden Punkt eingeben (z. B. <code>php</code>, nicht <code>.php</code>). Wildcard-Muster wie <code>ph*</code> werden unterstützt.';
+$L['settings_folders_desc']      = 'Ein Ordner pro Eintrag, Groß-/Kleinschreibung egal. Ein einfacher Name wie <code>archive</code> oder <code>alte Bilder</code> überspringt jeden Ordner dieses Namens, in jeder Tiefe (<code>files/archive/**</code>, <code>files/2024/Archive/**</code>). Ein Pfad wie <code>Bilder/Archiv</code> überspringt genau diesen Ordner unterhalb von <code>files/</code>. Platzhalter <code>*</code>, <code>?</code> und <code>[…]</code> gelten je Ordnername.';
+$L['settings_extns_desc']        = 'Endungen <strong>ohne</strong> führenden Punkt eingeben (z. B. <code>php</code>, nicht <code>.php</code>); Groß-/Kleinschreibung egal. Doppelte Endungen wie <code>tar.gz</code> funktionieren, ebenso Platzhalter wie <code>ph*</code>.';
 $L['settings_wildcard_hint']     = '<strong>Wildcard-Muster</strong> werden unterstützt: <code>*</code> entspricht einer beliebigen Zeichenfolge, <code>?</code> einem einzelnen Zeichen, <code>[abc]</code> einer Zeichenklasse. Reguläre Ausdrücke werden noch nicht unterstützt.';
 $L['settings_wc_star']           = 'beliebige Zeichen';
 $L['settings_wc_star2']          = 'enthält Wort';
@@ -468,7 +477,7 @@ $L['usage_summary_capped']        = 'Der Scanner speichert bis zu %s Beispiele p
 $L['usage_db_record']             = 'Datensatz';
 $L['usage_db_table']              = 'Tabelle';
 $L['usage_db_title']              = 'Titel';
-$L['usage_db_edit']               = '✎ Bearbeiten';
+$L['usage_db_edit']               = '✎ Bearbeiten ↗';
 $L['usage_db_edit_hint']          = 'Öffnet in einem neuen Tab';
 $L['usage_edit_link_label']       = 'Bearbeiten (öffnet in einem neuen Tab)';
 $L['usage_db_none']               = 'Keine Datenbank-Referenzen für diese Datei.';
@@ -573,13 +582,14 @@ $L['bin_bytes_missing']         = 'Dateidaten fehlen';
 $L['bin_status_referenced']     = 'war referenziert';
 $L['bin_status_uncertain']      = 'unsicher';
 $L['bin_status_unreferenced']   = 'keine Verweise';
+$L['bin_status_replaced']       = 'durch Wiederherstellung ersetzt';
 $L['bin_empty_confirm']         = 'ALLE Dateien im Papierkorb endgültig löschen? Dies kann nicht rückgängig gemacht werden.';
 $L['bin_delete_confirm']        = 'Die ausgewählten Dateien endgültig löschen? Dies kann nicht rückgängig gemacht werden.';
 $L['bin_delete_one_confirm']    = 'Diese Datei endgültig löschen? Dies kann nicht rückgängig gemacht werden.';
 
 // ─── Konfliktlösung beim Wiederherstellen ──────────────────────────────────
 $L['cf_page_title']             = 'Wiederherstellungskonflikte lösen';
-$L['cf_intro']                  = '%d der ausgewählten Dateien existieren bereits an ihrem ursprünglichen Ort. Wählen Sie, ob das Vorhandene ersetzt oder die Wiederherstellung übersprungen werden soll. Nicht betroffene Dateien werden in jedem Fall wiederhergestellt.';
+$L['cf_intro']                  = '%d der ausgewählten Dateien existieren bereits an ihrem ursprünglichen Ort. Wählen Sie, ob das Vorhandene ersetzt oder die Wiederherstellung übersprungen werden soll. Nicht betroffene Dateien werden in jedem Fall wiederhergestellt. Eine ersetzte Datei wird in den Papierkorb verschoben und kann von dort wiederhergestellt werden.';
 $L['cf_apply_all']              = 'Auf alle anwenden:';
 $L['cf_replace_all']            = 'Alle ersetzen';
 $L['cf_skip_all']               = 'Alle überspringen';
@@ -596,3 +606,68 @@ $L['msg_restore_failed_generic'] = 'Die Wiederherstellung konnte nicht abgeschlo
 $L['msg_bin_deleted']           = '%d Datei(en) endgültig aus dem Papierkorb gelöscht.';
 $L['msg_bin_emptied']           = 'Papierkorb geleert — %d Datei(en) endgültig gelöscht.';
 $L['msg_bin_delete_failed']     = 'Die Dateien konnten nicht aus dem Papierkorb entfernt werden.';
+
+// ─── Async delete / restore progress ─────────────────────────────────────────
+$L['msg_delete_tick_failed']      = 'Der Löschvorgang ist unerwartet fehlgeschlagen. Bitte versuchen Sie es erneut.';
+$L['msg_restore_tick_failed']     = 'Die Wiederherstellung ist unerwartet fehlgeschlagen. Bitte versuchen Sie es erneut.';
+
+// ─── Delete / restore progress overlay ──────────────────────────────────────
+$L['delete_phase_validating']     = 'Auswahl wird geprüft';
+$L['delete_phase_deleting']       = 'Dateien werden in den Papierkorb verschoben';
+$L['delete_phase_complete']       = 'Abgeschlossen';
+$L['delete_phase_failed']         = 'Fehlgeschlagen';
+$L['delete_phase_of']             = 'Schritt %d von %d';
+$L['delete_items_of']             = '%s von %s Dateien';
+$L['delete_completed']            = 'Fertig — %d Datei(en) in den Papierkorb verschoben';
+$L['delete_redirect']             = 'Neuer Scan wird ausgeführt…';
+$L['delete_error']                = 'Fehler beim Löschen';
+$L['delete_btn_cancel']           = 'Abbrechen';
+$L['delete_confirm']              = '%s (%s) in den Papierkorb verschieben?';
+$L['delete_confirm_note']         = 'Dateien im Papierkorb lassen sich jederzeit wiederherstellen.';
+$L['delete_confirm_btn']          = 'In den Papierkorb';
+
+// ─── Recycle bin restore overlay ────────────────────────────────────────────
+$L['restore_phase_restoring']     = 'Dateien werden wiederhergestellt';
+$L['restore_phase_complete']      = 'Abgeschlossen';
+$L['restore_phase_failed']        = 'Fehlgeschlagen';
+$L['bin_restore_cancel']          = 'Abbrechen';
+$L['bin_restore_error']           = 'Fehler bei der Wiederherstellung';
+$L['bin_reloading']               = 'Wird neu geladen…';
+
+// ─── Async progress: browser-side messages ───────────────────────────────────
+$L['js_network_error']            = 'Netzwerkfehler';
+$L['js_max_vars_delete']          = "Sie haben {count} Dateien ausgewählt, dieser Server kann pro Anfrage aber höchstens ~{limit} verarbeiten (PHP max_input_vars = {max}).\n\nNur die ersten ~{limit} Dateien werden gelöscht. Um alle Dateien zu verarbeiten, arbeiten Sie in kleineren Schritten oder bitten Sie Ihre Administration, max_input_vars in der php.ini zu erhöhen.\n\nFortfahren?";
+$L['js_max_vars_restore']         = "Sie haben {count} Dateien ausgewählt, dieser Server kann pro Anfrage aber höchstens ~{limit} verarbeiten (PHP max_input_vars = {max}).\n\nNur die ersten ~{limit} Dateien werden wiederhergestellt. Um alle Dateien zu verarbeiten, arbeiten Sie in kleineren Schritten oder bitten Sie Ihre Administration, max_input_vars in der php.ini zu erhöhen.\n\nFortfahren?";
+
+// ─── Async progress: server responses ────────────────────────────────────────
+$L['ajax_unknown_action']         = 'Unbekannte Aktion';
+$L['ajax_method_not_allowed']     = 'Methode nicht erlaubt';
+$L['ajax_missing_job']            = 'Auftragsparameter fehlt';
+$L['ajax_missing_parameters']     = 'Parameter fehlen';
+$L['ajax_no_files_selected']      = 'Keine Dateien ausgewählt.';
+$L['ajax_scan_or_file_not_found'] = 'Scan oder Datei nicht gefunden';
+$L['ajax_job_not_found']          = 'Auftrag nicht gefunden oder abgelaufen';
+$L['ajax_scan_in_progress']       = 'Es läuft bereits ein Scan.';
+$L['ajax_scan_status_failed']     = 'Der Scan-Status konnte nicht abgefragt werden. Bitte laden Sie die Seite neu.';
+$L['ajax_scan_lock_failed']       = 'Der Scan konnte nicht gesperrt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_scan_start_failed']      = 'Der Scan konnte nicht gestartet werden. Bitte versuchen Sie es erneut.';
+$L['ajax_scan_resume_failed']     = 'Der Scan konnte nicht fortgesetzt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_scan_cancel_failed']     = 'Der Scan konnte nicht abgebrochen werden. Bitte versuchen Sie es erneut.';
+$L['ajax_delete_in_progress']     = 'Es läuft bereits ein Löschvorgang.';
+$L['ajax_delete_job_not_found']   = 'Löschauftrag nicht gefunden oder abgelaufen';
+$L['ajax_delete_status_failed']   = 'Der Status des Löschvorgangs konnte nicht abgefragt werden. Bitte laden Sie die Seite neu.';
+$L['ajax_delete_lock_failed']     = 'Der Löschvorgang konnte nicht gesperrt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_delete_start_failed']    = 'Der Löschvorgang konnte nicht gestartet werden. Bitte versuchen Sie es erneut.';
+$L['ajax_delete_resume_failed']   = 'Der Löschvorgang konnte nicht fortgesetzt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_delete_cancel_failed']   = 'Der Löschvorgang konnte nicht abgebrochen werden. Bitte versuchen Sie es erneut.';
+$L['ajax_restore_in_progress']    = 'Es läuft bereits eine Wiederherstellung.';
+$L['ajax_restore_job_not_found']  = 'Wiederherstellungsauftrag nicht gefunden oder abgelaufen';
+$L['ajax_restore_status_failed']  = 'Der Status der Wiederherstellung konnte nicht abgefragt werden. Bitte laden Sie die Seite neu.';
+$L['ajax_restore_lock_failed']    = 'Die Wiederherstellung konnte nicht gesperrt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_restore_start_failed']   = 'Die Wiederherstellung konnte nicht gestartet werden. Bitte versuchen Sie es erneut.';
+$L['ajax_restore_resume_failed']  = 'Die Wiederherstellung konnte nicht fortgesetzt werden. Bitte versuchen Sie es erneut.';
+$L['ajax_restore_cancel_failed']  = 'Die Wiederherstellung konnte nicht abgebrochen werden. Bitte versuchen Sie es erneut.';
+
+// ─── Uncertainty reasons: stylesheets nothing references ────────────────────
+$L['rsn_unreferenced_stylesheet']       = 'Nichts verweist auf dieses Stylesheet, es wird also möglicherweise nicht verwendet. Es könnte aber auf eine Weise geladen werden, die File Inspector nicht erkennt (z. B. aus einem Bundle). Bitte vor dem Löschen prüfen.';
+$L['rsn_via_unreferenced_stylesheet']   = 'Wird nur vom Stylesheet „%s“ verwendet, auf das nichts verweist. Wird dieses Stylesheet nicht verwendet, gilt das auch für diese Datei.';

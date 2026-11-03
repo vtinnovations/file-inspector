@@ -19,6 +19,7 @@ use Vtinnovations\FileInspector\Dto\ConvertibleImage;
 use Vtinnovations\FileInspector\Dto\ImageConversionResult;
 use Vtinnovations\FileInspector\Dto\ImageConversionSelectionSummary;
 use Vtinnovations\FileInspector\Scanner\FileSystemScanner;
+use Vtinnovations\FileInspector\Scanner\LegacyPathEncoding;
 
 /**
  * Lists every image file under the upload directory and converts a selection of them to a new file
@@ -174,8 +175,8 @@ final class ImageOptimizationService
                 continue;
             }
 
-            $absolutePath = $this->projectDir . \DIRECTORY_SEPARATOR . str_replace('/', \DIRECTORY_SEPARATOR, $sanitised);
-            $realPath     = realpath($absolutePath);
+            // Also finds a Latin-1 named file that the scanner reported under its UTF-8 name.
+            $realPath = LegacyPathEncoding::realpath($this->projectDir, $sanitised);
 
             if (false === $realPath) {
                 $invalidPaths[] = $rawPath;

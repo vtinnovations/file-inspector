@@ -89,6 +89,87 @@ $rerunUrl    = static function (ScanMode $mode) use ($isPro, $moduleUrl, $syncSc
 .fi-sync-overlay-text { font-size: 0.9em; font-weight: 600; color: var(--fi-text); }
 
 /* ─────────────────────────────────────────────────────────────
+   Async delete overlay — shown over the results form while the
+   AJAX-batched delete is running. Fixed overlay with progress.
+───────────────────────────────────────────────────────────── */
+.fi-delete-overlay {
+    position: fixed; inset: 0; z-index: 9998;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--fi-bg) 88%, transparent);
+}
+.fi-delete-overlay[hidden] { display: none; }
+.fi-delete-panel {
+    width: 420px; max-width: 90vw;
+    padding: 32px 28px 24px;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    box-shadow: var(--fi-shadow-lg);
+    text-align: center;
+}
+.fi-delete-icon { font-size: 2em; margin-bottom: 8px; }
+.fi-delete-phase-of {
+    font-size: 0.72em; color: var(--fi-text-faint);
+    margin-bottom: 4px; min-height: 1.2em;
+}
+.fi-delete-label {
+    font-size: 0.95em; font-weight: 600; color: var(--fi-text);
+    margin-bottom: 10px;
+}
+.fi-delete-track {
+    width: 100%; height: 8px;
+    background: var(--fi-border);
+    border-radius: 4px;
+    overflow: hidden;
+    margin-bottom: 6px;
+}
+.fi-delete-bar {
+    width: 0; height: 100%;
+    background: var(--fi-danger, #c0392b);
+    border-radius: 4px;
+    transition: width 0.35s ease-out;
+}
+.fi-delete-pct {
+    font-size: 1.3em; font-weight: 700; color: var(--fi-text);
+    margin-bottom: 4px;
+}
+.fi-delete-counter {
+    font-size: 0.78em; color: var(--fi-text-faint);
+    min-height: 1.2em; margin-bottom: 12px;
+}
+.fi-delete-error {
+    color: var(--fi-danger, #c0392b);
+    font-size: 0.85em; font-weight: 600;
+    margin-top: 8px; margin-bottom: 8px;
+}
+.fi-delete-cancel {
+    display: inline-block;
+    padding: 6px 18px;
+    font-size: 0.82em; font-weight: 600;
+    background: var(--fi-surface);
+    border: 1px solid var(--fi-border);
+    border-radius: var(--fi-radius);
+    cursor: pointer;
+    color: var(--fi-text);
+    transition: background 0.15s;
+}
+.fi-delete-cancel:hover { background: var(--fi-border); }
+/* display:inline-block above would otherwise override the UA [hidden] rule. */
+.fi-delete-cancel[hidden] { display: none; }
+.fi-delete-bar.is-done { background: var(--fi-ok-dot); }
+.fi-delete-note {
+    font-size: 0.82em; color: var(--fi-text-muted);
+    margin-bottom: 16px;
+}
+.fi-delete-note[hidden] { display: none; }
+.fi-delete-actions { display: flex; gap: 8px; justify-content: center; }
+.fi-delete-actions .fi-btn[hidden] { display: none; }
+/* Confirmation step: no progress yet, so no track, percentage or counter. */
+.fi-delete-overlay.is-confirming .fi-delete-track,
+.fi-delete-overlay.is-confirming .fi-delete-pct,
+.fi-delete-overlay.is-confirming .fi-delete-counter { display: none; }
+
+/* ─────────────────────────────────────────────────────────────
    Wrapper
 ───────────────────────────────────────────────────────────── */
 .fi-wrap {
@@ -401,6 +482,11 @@ $rerunUrl    = static function (ScanMode $mode) use ($isPro, $moduleUrl, $syncSc
    flat list doesn't dump every file on screen at once
 ───────────────────────────────────────────────────────────── */
 .fi-table tbody.fi-group--collapsed tr:not(.fi-group-row) { display: none; }
+/* Long groups show their first rows only, so the groups below stay within reach.
+   Hidden rows keep their checkboxes: bulk selection still covers every file. */
+.fi-table tbody:not(.fi-group--all) tr.fi-row--more { display: none; }
+.fi-table tbody.fi-group--all tr.fi-more-row { display: none; }
+.fi-more-row td { padding: 10px 14px; text-align: center; }
 .fi-group-row td { padding: 0; }
 .fi-group-row:hover { background: var(--fi-surface-2); }
 .fi-group-toggle {
@@ -555,6 +641,8 @@ $rerunUrl    = static function (ScanMode $mode) use ($isPro, $moduleUrl, $syncSc
     transition: background var(--fi-transition);
 }
 .fi-progress-cancel:hover { background: var(--fi-border); }
+/* display:inline-flex above would otherwise override the UA [hidden] rule. */
+.fi-progress-cancel[hidden] { display: none; }
 .fi-conflict-panel {
     background: var(--fi-warn-bg); border: 1px solid var(--fi-warn-border);
     border-radius: var(--fi-radius); padding: 32px; text-align: center;
@@ -733,6 +821,8 @@ $rerunUrl    = static function (ScanMode $mode) use ($isPro, $moduleUrl, $syncSc
 .fi-ev-rsn-type--partial_path         { background: color-mix(in srgb, var(--fi-warn-bg) 60%, var(--fi-danger-bg)); color: var(--fi-warn-text); }
 .fi-ev-rsn-type--dynamic_construction { background: var(--fi-danger-bg); color: var(--fi-danger-text); }
 .fi-ev-rsn-type--ambiguous_match      { background: color-mix(in srgb, var(--fi-accent) 12%, var(--fi-surface-2)); color: var(--fi-accent-h); }
+.fi-ev-rsn-type--unreferenced_stylesheet { background: var(--fi-warn-bg); color: var(--fi-warn-text); }
+.fi-ev-rsn-type--via_unreferenced_stylesheet { background: var(--fi-warn-bg); color: var(--fi-warn-text); }
 .fi-ev-rsn-loc { font-family: var(--fi-font-mono); font-size: 0.84em; color: var(--fi-text-muted); }
 .fi-ev-rsn-cands { font-size: 0.78em; font-style: italic; color: var(--fi-warn-text); }
 .fi-ev-rsn-snip {
@@ -1171,6 +1261,7 @@ $dashScanCount = (int) ($this->dashScanCount ?? 0);
                 FileStatus::NoReferencesFound => 'fi-badge--unreferenced',
             };
             $groupIsSelectable = $groupStatus !== FileStatus::Referenced;
+            $groupPageSize     = 100;
 
             // Referenced files are the least actionable group, so they start collapsed
             // whenever there is something more relevant to look at first. Every other
@@ -1192,9 +1283,10 @@ $dashScanCount = (int) ($this->dashScanCount ?? 0);
                         </button>
                     </td>
                 </tr>
+                <?php $rowIndex = 0; ?>
                 <?php foreach ($groupItems as $result): ?>
                 <?php
-                $rowCls       = $groupRowCls;
+                $rowCls       = $groupRowCls . ($rowIndex++ >= $groupPageSize ? ' fi-row--more' : '');
                 $badgeCls     = $groupBadgeCls;
                 $isSelectable = $groupIsSelectable;
                 $pathSlashPos = strrpos($result->path, '/');
@@ -1298,11 +1390,44 @@ $dashScanCount = (int) ($this->dashScanCount ?? 0);
                     </td>
                 </tr>
                 <?php endforeach; ?>
+                <?php if (count($groupItems) > $groupPageSize): ?>
+                <tr class="fi-more-row">
+                    <td colspan="5">
+                        <button type="button" class="fi-btn fi-btn-ghost" data-fi-show-all>
+                            <?= htmlspecialchars(sprintf($L['results_show_all'] ?? 'Show all %s files (%s more)', number_format(count($groupItems)), number_format(count($groupItems) - $groupPageSize))) ?>
+                        </button>
+                    </td>
+                </tr>
+                <?php endif; ?>
             </tbody>
             <?php endforeach; ?>
         </table>
     </div>
 </form>
+
+<!-- ── Async delete progress overlay (hidden; shown by JS when delete starts) ── -->
+<div id="fi-delete-overlay" class="fi-delete-overlay" hidden>
+    <div class="fi-delete-panel">
+        <div class="fi-delete-icon" id="fi-delete-icon">🗑️</div>
+        <div class="fi-delete-phase-of" id="fi-delete-phase-of"></div>
+        <div class="fi-delete-label" id="fi-delete-label"></div>
+        <div class="fi-delete-track">
+            <div class="fi-delete-bar" id="fi-delete-bar"></div>
+        </div>
+        <div class="fi-delete-pct" id="fi-delete-pct">0%</div>
+        <div class="fi-delete-counter" id="fi-delete-counter"></div>
+        <div class="fi-delete-note" id="fi-delete-note" hidden><?= htmlspecialchars($L['delete_confirm_note'] ?? 'Files in the bin can be restored at any time.') ?></div>
+        <div id="fi-delete-error" class="fi-delete-error" hidden></div>
+        <div class="fi-delete-actions">
+            <button type="button" class="fi-delete-cancel" id="fi-delete-cancel">
+                <?= htmlspecialchars($L['async_btn_cancel'] ?? 'Cancel') ?>
+            </button>
+            <button type="button" class="fi-btn fi-btn-delete" id="fi-delete-confirm" hidden>
+                <?= htmlspecialchars($L['delete_confirm_btn'] ?? 'Move to bin') ?>
+            </button>
+        </div>
+    </div>
+</div>
 
 <?php endif; ?>
 
@@ -1376,6 +1501,7 @@ $dashScanCount = (int) ($this->dashScanCount ?? 0);
 var FI_MODULE_URL = <?= json_encode($this->moduleUrl ?? '') ?>;
 var FI_AJAX_URL = <?= json_encode(($this->moduleUrl ?? '') . '&fi_ajax=') ?>;
 var FI_CSRF     = <?= json_encode($this->csrfToken ?? '') ?>;
+var FI_MAX_INPUT_VARS = <?= (int) ini_get('max_input_vars') ?>;
 var FI_SCAN_ID  = <?= json_encode($scanId) ?>;
 var FI_IS_PRO   = <?= json_encode((bool) ($this->isPro ?? false)) ?>;
 var FI_LANG = {
@@ -1417,7 +1543,22 @@ var FI_LANG = {
     evTechDetails:         <?= json_encode($L['ev_tech_details'] ?? 'Technical details') ?>,
     evTechSource:          <?= json_encode($L['ev_tech_source'] ?? 'Source:') ?>,
     evTechMatchType:       <?= json_encode($L['ev_tech_match_type'] ?? 'Match type:') ?>,
-    evTechValue:           <?= json_encode($L['ev_tech_value'] ?? 'Matched value:') ?>
+    evTechValue:           <?= json_encode($L['ev_tech_value'] ?? 'Matched value:') ?>,
+    networkError:    <?= json_encode($L['js_network_error'] ?? 'Network error') ?>,
+    deleteRunning:   <?= json_encode($L['ajax_delete_in_progress'] ?? 'A delete operation is already in progress.') ?>,
+    maxVarsDelete:   <?= json_encode($L['js_max_vars_delete'] ?? "You selected {count} files, but this server can process at most ~{limit} per request (PHP max_input_vars = {max}).\n\nOnly the first ~{limit} files will be deleted. To process all files, work in smaller batches or ask your administrator to raise max_input_vars in php.ini.\n\nContinue?") ?>,
+    deletePhases: {
+        validating: <?= json_encode($L['delete_phase_validating'] ?? 'Validating selection') ?>,
+        deleting:   <?= json_encode($L['delete_phase_deleting'] ?? 'Moving files to recycle bin') ?>,
+        complete:   <?= json_encode($L['delete_phase_complete'] ?? 'Complete') ?>,
+        failed:     <?= json_encode($L['delete_phase_failed'] ?? 'Failed') ?>
+    },
+    deletePhaseOf:   <?= json_encode($L['delete_phase_of'] ?? 'Step %d of %d') ?>,
+    deleteItemsOf:   <?= json_encode($L['delete_items_of'] ?? '%s of %s files') ?>,
+    deleteCompleted: <?= json_encode($L['delete_completed'] ?? 'Done — %d file(s) moved to bin') ?>,
+    deleteRedirect:  <?= json_encode($L['delete_redirect'] ?? 'Running a fresh scan…') ?>,
+    deleteConfirm:   <?= json_encode($L['delete_confirm'] ?? 'Move %s (%s) to the bin?') ?>,
+    deleteError:     <?= json_encode($L['delete_error'] ?? 'Delete error') ?>
 };
 (function () {
 'use strict';
@@ -1514,7 +1655,7 @@ cards.forEach(function (card) {
         xhr.onload = function () {
             try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
         };
-        xhr.onerror = function () { cb(new Error('Network error')); };
+        xhr.onerror = function () { cb(new Error(FI_LANG.networkError)); };
         xhr.send();
     }
 
@@ -1525,7 +1666,7 @@ cards.forEach(function (card) {
         xhr.onload = function () {
             try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
         };
-        xhr.onerror = function () { cb(new Error('Network error')); };
+        xhr.onerror = function () { cb(new Error(FI_LANG.networkError)); };
         var params = Object.keys(data).map(function (k) {
             return encodeURIComponent(k) + '=' + encodeURIComponent(data[k]);
         }).join('&');
@@ -1567,23 +1708,30 @@ cards.forEach(function (card) {
         }
     }
 
+    // Hiding the landing form shortens the page, so an operator who clicked Start further
+    // down would be left looking at empty space; bring the panel into view once.
+    function revealWrap() {
+        var wasHidden = wrap.hasAttribute('hidden');
+        wrap.removeAttribute('hidden');
+        if (landingForm) landingForm.style.display = 'none';
+        if (wasHidden) wrap.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+
     function showProgress(data) {
         if (!wrap || !progressPnl || !conflictPnl) return;
-        wrap.removeAttribute('hidden');
         progressPnl.removeAttribute('hidden');
         conflictPnl.setAttribute('hidden', '');
         if (errBox) errBox.setAttribute('hidden', '');
-        if (landingForm) landingForm.style.display = 'none';
+        revealWrap();
         applyProgress(data || {});
     }
 
     function showConflict(jobId) {
         conflictJobId = jobId;
         if (!wrap || !progressPnl || !conflictPnl) return;
-        wrap.removeAttribute('hidden');
         progressPnl.setAttribute('hidden', '');
         conflictPnl.removeAttribute('hidden');
-        if (landingForm) landingForm.style.display = 'none';
+        revealWrap();
     }
 
     function showError(msg) {
@@ -1860,8 +2008,279 @@ document.querySelectorAll('[data-sel]').forEach(function (btn) {
     });
 });
 
-/* Normal delete moves files to the bin (recoverable), so it submits straight
-   through with no confirmation prompt — the bin is the safety net. */
+/* ── Async delete progress engine ─────────────────────────────────────── */
+/* Intercepts the Delete button click and runs an AJAX-batched delete
+   through fi_ajax=delete_start / delete_tick / delete_cancel, showing a
+   progress overlay. Falls back to the synchronous form POST if the
+   overlay elements are absent (e.g. template customisation). */
+(function () {
+    var overlay   = document.getElementById('fi-delete-overlay');
+    var icon      = document.getElementById('fi-delete-icon');
+    var phaseOf   = document.getElementById('fi-delete-phase-of');
+    var lbl       = document.getElementById('fi-delete-label');
+    var bar       = document.getElementById('fi-delete-bar');
+    var pct       = document.getElementById('fi-delete-pct');
+    var counter   = document.getElementById('fi-delete-counter');
+    var errBox    = document.getElementById('fi-delete-error');
+    var cancelBtn = document.getElementById('fi-delete-cancel');
+    var confirmBtn = document.getElementById('fi-delete-confirm');
+    var note      = document.getElementById('fi-delete-note');
+    var deleteBtn = form ? form.querySelector('[value="fi_delete"]') : null;
+
+    if (!overlay || !deleteBtn || !form) return;
+
+    var deleteJobId  = null;
+    var deletePoll   = null;
+
+    /* Local copies of the AJAX helpers (the originals live inside the scan IIFE). */
+    function ajaxGet(url, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', url, true);
+        xhr.onload = function () {
+            try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+        };
+        xhr.onerror = function () { cb(new Error(FI_LANG.networkError)); };
+        xhr.send();
+    }
+
+    function ajaxPost(url, data, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+        xhr.onload = function () {
+            try { cb(null, JSON.parse(xhr.responseText)); } catch (e) { cb(e); }
+        };
+        xhr.onerror = function () { cb(new Error(FI_LANG.networkError)); };
+        var params = Object.keys(data).map(function (k) {
+            return encodeURIComponent(k) + '=' + encodeURIComponent(data[k]);
+        }).join('&');
+        xhr.send(params);
+    }
+
+    function formatNum(n) { return n.toLocaleString(); }
+
+    function delPhaseLabel(key) {
+        return (FI_LANG.deletePhases && FI_LANG.deletePhases[key]) || key;
+    }
+
+    function delApplyProgress(data) {
+        var p = Math.max(0, Math.min(100, data.progressPercent || 0));
+        bar.style.width = p + '%';
+        pct.textContent = p.toFixed(1) + '%';
+
+        var phNo    = data.phaseNumber || 0;
+        var phTotal = data.totalPhases || 0;
+        phaseOf.textContent = phNo > 0
+            ? FI_LANG.deletePhaseOf.replace('%d', phNo).replace('%d', phTotal)
+            : '';
+
+        lbl.textContent = delPhaseLabel(data.phase);
+
+        var processed = data.processedItems || 0;
+        var total     = data.totalItems     || 0;
+
+        if (total > 0) {
+            counter.textContent = FI_LANG.deleteItemsOf
+                .replace('%s', formatNum(processed))
+                .replace('%s', formatNum(total));
+        } else {
+            counter.textContent = '';
+        }
+    }
+
+    var cancelLabel = <?= json_encode($L['delete_btn_cancel'] ?? 'Cancel') ?>;
+    var closeLabel  = <?= json_encode($L['ev_close'] ?? 'Close') ?>;
+
+    function delShowOverlay(data) {
+        overlay.removeAttribute('hidden');
+        overlay.classList.remove('is-confirming');
+        bar.classList.remove('is-done');
+        if (confirmBtn) confirmBtn.setAttribute('hidden', '');
+        if (note) note.setAttribute('hidden', '');
+        if (errBox) errBox.setAttribute('hidden', '');
+        icon.textContent = '🗑️';
+        if (cancelBtn) { cancelBtn.removeAttribute('hidden'); cancelBtn.textContent = cancelLabel; }
+        delApplyProgress(data || {});
+    }
+
+    function delShowError(msg) {
+        if (errBox) {
+            errBox.textContent = msg;
+            errBox.removeAttribute('hidden');
+        }
+        icon.textContent = '❌';
+        if (cancelBtn) cancelBtn.textContent = closeLabel;
+    }
+
+    function delHideOverlay() {
+        overlay.setAttribute('hidden', '');
+        deleteJobId = null;
+        clearTimeout(deletePoll);
+    }
+
+    // ── Polling ──────────────────────────────────────────────────────────
+
+    function delSchedulePoll() {
+        clearTimeout(deletePoll);
+        deletePoll = setTimeout(delTick, 800);
+    }
+
+    function delTick() {
+        if (!deleteJobId) return;
+        ajaxGet(FI_AJAX_URL + 'delete_tick&job=' + encodeURIComponent(deleteJobId), function (err, data) {
+            if (err || !data) { delSchedulePoll(); return; }
+
+            if (data.status === 'complete') {
+                bar.style.width = '100%';
+                bar.classList.add('is-done');
+                pct.textContent = '100%';
+                icon.textContent = '✅';
+                if (cancelBtn) cancelBtn.setAttribute('hidden', '');
+
+                var deleted = data.deletedCount || 0;
+                var failed  = data.failedCount  || 0;
+                lbl.textContent = FI_LANG.deleteCompleted.replace('%d', deleted);
+                phaseOf.textContent = '';
+
+                if (failed > 0) {
+                    counter.textContent = failed + ' file(s) could not be deleted';
+                } else {
+                    counter.textContent = fmtBytes(data.bytesFreed || 0) + ' freed';
+                }
+
+                deleteJobId = null;
+
+                // Redirect to a fresh scan in the same mode after a brief moment.
+                setTimeout(function () {
+                    lbl.textContent = FI_LANG.deleteRedirect;
+                    var mode = data.scanMode || 'normal';
+                    window.location.href = FI_MODULE_URL + '&scan=run&mode=' + encodeURIComponent(mode)
+                        + (FI_IS_PRO ? '&fi_autostart=' + encodeURIComponent(mode) : '');
+                }, 1200);
+                return;
+            }
+
+            if (data.status === 'failed') {
+                delShowError(data.error || FI_LANG.deleteError);
+                deleteJobId = null;
+                return;
+            }
+
+            delApplyProgress(data);
+            delSchedulePoll();
+        });
+    }
+
+    // ── Start ────────────────────────────────────────────────────────────
+
+    function delStart() {
+        // Collect checked checkboxes into form-urlencoded data.
+        // NOTE: PHP's max_input_vars (default 1000) silently truncates
+        // when more than ~999 parameters are sent. Warn the operator.
+        var params = 'REQUEST_TOKEN=' + encodeURIComponent(FI_CSRF);
+        var mode   = form.querySelector('[name="fi_mode"]');
+        if (mode) params += '&fi_mode=' + encodeURIComponent(mode.value);
+
+        var selCount = 0;
+        checkboxes.forEach(function (cb) {
+            if (cb.checked) {
+                params += '&' + encodeURIComponent(cb.name) + '=' + encodeURIComponent(cb.value);
+                selCount++;
+            }
+        });
+
+        var maxVars = (typeof FI_MAX_INPUT_VARS === 'number' && FI_MAX_INPUT_VARS > 0) ? FI_MAX_INPUT_VARS : 1000;
+        var safeLimit = maxVars - 1; // reserve 1 slot for CSRF token
+        if (selCount > safeLimit) {
+            if (!confirm(FI_LANG.maxVarsDelete
+                .replace(/\{count\}/g, selCount.toLocaleString())
+                .replace(/\{limit\}/g, safeLimit.toLocaleString())
+                .replace(/\{max\}/g, String(maxVars))
+            )) { return; }
+        }
+
+        delShowOverlay({phase: 'validating', progressPercent: 0, phaseNumber: 1, totalPhases: 2});
+
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', FI_AJAX_URL + 'delete_start', true);
+        xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+        xhr.onload = function () {
+            try {
+                var data = JSON.parse(xhr.responseText);
+            } catch (e) {
+                delHideOverlay();
+                form.submit();
+                return;
+            }
+
+            if (data.status === 'conflict') {
+                delShowError(data.message || FI_LANG.deleteRunning);
+                return;
+            }
+
+            if (data.status === 'started') {
+                deleteJobId = data.jobId;
+                delSchedulePoll();
+                return;
+            }
+
+            // Unexpected response — fall back to synchronous submit.
+            delHideOverlay();
+            form.submit();
+        };
+        xhr.onerror = function () {
+            delHideOverlay();
+            form.submit();
+        };
+        xhr.send(params);
+    }
+
+    // ── Button wiring ────────────────────────────────────────────────────
+
+    // Ask first: the toolbar button sits next to ZIP Export, and one stray click
+    // would otherwise move the whole selection at once.
+    function delAskConfirm() {
+        if (!confirmBtn) { delStart(); return; }
+        overlay.removeAttribute('hidden');
+        overlay.classList.add('is-confirming');
+        if (errBox) errBox.setAttribute('hidden', '');
+        if (note) note.removeAttribute('hidden');
+        icon.textContent = '🗑️';
+        phaseOf.textContent = '';
+        var n = 0, bytes = 0;
+        checkboxes.forEach(function (cb) {
+            if (cb.checked) { n++; bytes += parseInt(cb.dataset.size || '0', 10); }
+        });
+        lbl.textContent = FI_LANG.deleteConfirm
+            .replace('%s', n + ' ' + (n !== 1 ? FI_LANG.filePlural : FI_LANG.fileSingular))
+            .replace('%s', fmtBytes(bytes));
+        if (cancelBtn) { cancelBtn.removeAttribute('hidden'); cancelBtn.textContent = cancelLabel; }
+        confirmBtn.removeAttribute('hidden');
+        confirmBtn.focus();
+    }
+
+    deleteBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        delAskConfirm();
+    });
+
+    if (confirmBtn) {
+        confirmBtn.addEventListener('click', delStart);
+    }
+
+    if (cancelBtn) {
+        cancelBtn.addEventListener('click', function () {
+            clearTimeout(deletePoll);
+            var jid = deleteJobId;
+            deleteJobId = null;
+            delHideOverlay();
+
+            if (jid) {
+                ajaxPost(FI_AJAX_URL + 'delete_cancel', {job: jid, REQUEST_TOKEN: FI_CSRF}, function () {});
+            }
+        });
+    }
+}());
 
 /* ── Evidence / detail panel toggles ──────────────────────────────────── */
 document.querySelectorAll('[data-fi-detail]').forEach(function (btn) {
@@ -1877,6 +2296,12 @@ document.querySelectorAll('[data-fi-detail]').forEach(function (btn) {
 document.querySelectorAll('[data-fi-group-toggle]').forEach(function (btn) {
     btn.addEventListener('click', function () {
         setGroupCollapsed(btn.closest('tbody'), btn.getAttribute('aria-expanded') === 'true');
+    });
+});
+
+document.querySelectorAll('[data-fi-show-all]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+        btn.closest('tbody').classList.add('fi-group--all');
     });
 });
 
@@ -1926,7 +2351,7 @@ if (toolbar) {
         var xhr = new XMLHttpRequest();
         xhr.open('GET', url, true);
         xhr.onload = function () { try { cb(null, JSON.parse(xhr.responseText)); } catch (x) { cb(x); } };
-        xhr.onerror = function () { cb(new Error('Network error')); };
+        xhr.onerror = function () { cb(new Error(FI_LANG.networkError)); };
         xhr.send();
     }
 

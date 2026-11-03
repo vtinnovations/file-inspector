@@ -173,6 +173,88 @@ final class EditionRegistrarTest extends TestCase
         self::assertFalse($stack->policy->allowsInspection());
     }
 
+    // ── The unattended re-check ──────────────────────────────────────────────
+
+    public function testTheVendorIsNotAskedBeforeTheRecordSaysItIsDue(): void
+    {
+        $stack = $this->activatingStack();
+
+        // Verified a moment ago, according to the signature — so nothing is due.
+        $stack->store->replace(
+            $stack->factory->record(['license_verified_at' => time()]),
+            null,
+            static fn (): bool => true,
+        );
+        $stack->resolver->reset();
+
+        self::assertFalse($stack->registrar->refreshIfDue());
+        self::assertSame(0, $stack->client->getRequestsCount(), 'A record inside its own deadline costs no request.');
+    }
+
+    public function testARecordPastItsSignedDeadlineIsRefreshedWithoutAnybodyAskingFor(): void
+    {
+        $stack = $this->activatingStack();
+
+        $stack->store->replace($stack->factory->record(), null, static fn (): bool => true);
+        $stack->resolver->reset();
+
+        self::assertTrue($stack->registrar->refreshIfDue());
+        self::assertSame('refresh', $this->sent['action']);
+
+        // And immediately again: the deadline is still past, but the attempt throttle holds — an
+        // outage must cost one request an hour, not one per request.
+        self::assertFalse($stack->registrar->refreshIfDue());
+        self::assertSame(1, $stack->client->getRequestsCount());
+    }
+
+    public function testAWithdrawnInstallationDoesNotQuietlyAskForItsLicenceBack(): void
+    {
+        $stack = $this->activatingStack();
+
+        $stack->store->replace($stack->factory->record(), null, static fn (): bool => true);
+        $stack->store->writeWithdrawal('FI-TEST-0000-1234', $stack->factory->withdrawal());
+        $stack->resolver->reset();
+
+        self::assertFalse($stack->registrar->refreshIfDue());
+        self::assertSame(0, $stack->client->getRequestsCount(), 'On a licence with a spare slot, asking again would win it back.');
+
+        // The administrator asking on purpose is a different matter, and still works.
+        $stack->registrar->refresh();
+
+        self::assertSame(1, $stack->client->getRequestsCount());
+    }
+
+    public function testNothingIsAskedWhenThereIsNoRecordToAskAbout(): void
+    {
+        $stack = $this->activatingStack();
+
+        self::assertFalse($stack->registrar->refreshIfDue());
+        self::assertSame(0, $stack->client->getRequestsCount());
+    }
+
+    // ── The withdrawal floor ─────────────────────────────────────────────────
+
+    public function testRemovingTheLicenceDoesNotForgetThatItWasWithdrawn(): void
+    {
+        $stack = $this->activatingStack();
+        $stack->registrar->activate('FI-TEST-0000-1234');
+
+        $stack->store->writeWithdrawal('FI-TEST-0000-1234', $stack->factory->withdrawal());
+        $stack->resolver->reset();
+
+        // "Remove Licence" is housekeeping, not an amnesty: the notice outlives it, or removing and
+        // re-activating would be the way around a revocation.
+        $stack->registrar->remove();
+
+        self::assertNotNull($stack->store->readWithdrawal('FI-TEST-0000-1234'));
+        self::assertSame(
+            EditionRegistrar::REJECTED,
+            $stack->registrar->activate('FI-TEST-0000-1234')['status'],
+            'The vendor answered with the pre-transfer revision, which is below the floor.',
+        );
+        self::assertFalse($stack->policy->allowsInspection());
+    }
+
     /** A stack whose vendor answers every exchange with a valid package. */
     private function activatingStack(): EditionStack
     {

@@ -55,9 +55,12 @@ final class SourceFileIterator
     /**
      * Top-level directories scanned, relative to the project root.
      *
+     * The 'contao' root covers project-level DCA overrides and legacy templates
+     * (contao/dca/, contao/templates/) which are common in Contao 5 projects.
+     *
      * @var list<string>
      */
-    private const INCLUDED_ROOTS = ['src', 'templates', 'config', 'vendor', 'public'];
+    private const INCLUDED_ROOTS = ['src', 'templates', 'contao', 'config', 'vendor', 'public'];
 
     /**
      * File extensions treated as text-based source files.
@@ -65,12 +68,13 @@ final class SourceFileIterator
      * @var list<string>
      */
     private const TEXT_EXTENSIONS = [
-        'php', 'twig', 'html', 'htm',
+        'php', 'twig', 'html', 'htm', 'html5',
         'css', 'scss', 'less',
         'js', 'mjs', 'cjs', 'ts',
         'json',
         'yaml', 'yml',
         'xml', 'svg',
+        'xlf',
     ];
 
     /** Fallback maximum file size (5 MiB). Overrideable via constructor. */
@@ -141,6 +145,9 @@ final class SourceFileIterator
             ->notName('package-lock.json')
             ->notName('yarn.lock')
             ->followLinks(false)
+            // Symlinked folders are still read (path repositories, shared themes hold real
+            // references); an unreadable one must not abort the whole scan.
+            ->ignoreUnreadableDirs()
             ->ignoreDotFiles(true)
             ->ignoreVCS(true)
             ->exclude($excludes)

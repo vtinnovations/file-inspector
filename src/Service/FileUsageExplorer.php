@@ -578,6 +578,8 @@ final class FileUsageExplorer
             'css_url'                                => $this->uffLang('ev_kind_css_url', 'Referenced from a stylesheet'),
             'css_import', 'scss_use', 'scss_forward' => $this->uffLang('ev_kind_css_import', 'Imported by a stylesheet'),
             'bare_path'                              => $this->uffLang('ev_kind_bare_path', 'Mentioned by its file path'),
+            'db_path'                                => $this->uffLang('ev_kind_db_path', 'Stored as a file path in a database field'),
+            'db_uuid'                                => $this->uffLang('ev_kind_db_uuid', 'Stored by its UUID in a database field'),
             default                                  => $this->uffLang('ev_kind_default', 'Reference found'),
         };
 

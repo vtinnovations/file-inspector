@@ -282,7 +282,7 @@ $currentExtns   = $settings['ignoredExtensions'] ?? [];
                         <input type="text" class="fi-add-input" id="fi-folder-input"
                                placeholder="<?= htmlspecialchars($L['settings_add_folder'] ?? 'Add folder name or pattern…') ?>"
                                aria-label="<?= htmlspecialchars($L['settings_add_folder'] ?? 'Add folder name or pattern…') ?>"
-                               maxlength="128" autocomplete="off" spellcheck="false">
+                               maxlength="255" autocomplete="off" spellcheck="false">
                         <button type="button" class="fi-add-btn" id="fi-folder-add-btn">
                             <?= $L['settings_add_btn'] ?? '+ Add' ?>
                         </button>
@@ -297,7 +297,7 @@ $currentExtns   = $settings['ignoredExtensions'] ?? [];
                     ?></textarea>
 
                     <div class="fi-field-hint">
-                        <?= $L['settings_folders_desc'] ?? 'One folder name per entry, matched against the first segment of the upload-relative path (e.g., <code>archive</code> skips <code>files/archive/**</code>). Supports wildcard patterns.' ?>
+                        <?= $L['settings_folders_desc'] ?? 'One folder per entry, case-insensitive. A plain name such as <code>archive</code> skips every folder with that name, at any depth; a path such as <code>Bilder/Archiv</code> skips exactly that folder below <code>files/</code>.' ?>
                     </div>
                     <div class="fi-wildcard-legend">
                         <span class="fi-wl-item"><span class="fi-wl-code">arch*</span><span class="fi-wl-desc"><?= $L['settings_wc_star'] ?? 'any suffix' ?></span></span>
@@ -327,7 +327,7 @@ $currentExtns   = $settings['ignoredExtensions'] ?? [];
                         <input type="text" class="fi-add-input" id="fi-ext-input"
                                placeholder="<?= htmlspecialchars($L['settings_add_ext'] ?? 'Add extension (without dot)…') ?>"
                                aria-label="<?= htmlspecialchars($L['settings_add_ext'] ?? 'Add extension (without dot)…') ?>"
-                               maxlength="20" autocomplete="off" spellcheck="false">
+                               maxlength="30" autocomplete="off" spellcheck="false">
                         <button type="button" class="fi-add-btn" id="fi-ext-add-btn">
                             <?= $L['settings_add_btn'] ?? '+ Add' ?>
                         </button>
@@ -341,7 +341,7 @@ $currentExtns   = $settings['ignoredExtensions'] ?? [];
                     ?></textarea>
 
                     <div class="fi-field-hint">
-                        <?= $L['settings_extns_desc'] ?? 'Enter extensions <strong>without</strong> a leading dot (e.g., <code>php</code>, not <code>.php</code>). Supports wildcard patterns like <code>ph*</code>.' ?>
+                        <?= $L['settings_extns_desc'] ?? 'Enter extensions <strong>without</strong> a leading dot (e.g., <code>php</code>); double extensions like <code>tar.gz</code> and wildcards like <code>ph*</code> work.' ?>
                     </div>
                 </div>
             </div>

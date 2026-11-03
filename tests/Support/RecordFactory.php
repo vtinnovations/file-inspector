@@ -106,6 +106,25 @@ final class RecordFactory
     }
 
     /**
+     * A signed withdrawal: the packet a domain transfer sends the host the licence moved away from.
+     *
+     * Two things make it one, and both are the inverse of an issued record: the status, and the fact
+     * that `license_domain` is deliberately *not* a member of `license_domains` — the remaining set
+     * names where the licence went, not where it is being withdrawn from.
+     *
+     * @param array<string, mixed> $overrides
+     */
+    public function withdrawal(array $overrides = []): string
+    {
+        return $this->record($overrides + [
+            'validation_status' => 'revoked',
+            'license_domain'    => 'example.com',
+            'license_domains'   => ['new.example.net'],
+            'license_version'   => 8,
+        ]);
+    }
+
+    /**
      * @param array<string, mixed> $overrides
      *
      * @return array<string, mixed>

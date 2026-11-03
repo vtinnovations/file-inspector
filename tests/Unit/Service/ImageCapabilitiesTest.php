@@ -18,7 +18,8 @@ use Vtinnovations\FileInspector\Service\ImageCapabilities;
 
 /**
  * Nothing here is mocked: these assert against the real running interpreter, since
- * ImageCapabilities is exactly that thin a wrapper over function_exists()/class_exists().
+ * ImageCapabilities is exactly that thin a wrapper over function_exists()/class_exists()
+ * (plus a 1×1 test encode for WebP/AVIF, since a GD build can expose an encoder with no codec).
  */
 final class ImageCapabilitiesTest extends TestCase
 {
@@ -26,14 +27,14 @@ final class ImageCapabilitiesTest extends TestCase
     {
         $capabilities = new ImageCapabilities();
 
-        self::assertSame(\function_exists('imagewebp'), $capabilities->supportsWebp());
+        self::assertSame(self::encodes('imagewebp'), $capabilities->supportsWebp());
     }
 
     public function testSupportsAvifMatchesTheRunningInterpreter(): void
     {
         $capabilities = new ImageCapabilities();
 
-        self::assertSame(\function_exists('imageavif'), $capabilities->supportsAvif());
+        self::assertSame(self::encodes('imageavif'), $capabilities->supportsAvif());
     }
 
     public function testSupportsIcoIsAlwaysTrue(): void
@@ -116,5 +117,18 @@ final class ImageCapabilitiesTest extends TestCase
     public function testSupportsImagickReadIsFalseForAnUnrecognisedExtension(): void
     {
         self::assertFalse((new ImageCapabilities())->supportsImagickRead('tiff'));
+    }
+
+    /** Ground truth independent of the class under test: does the encoder write any bytes? */
+    private static function encodes(string $function): bool
+    {
+        if (!\function_exists($function)) {
+            return false;
+        }
+
+        ob_start();
+        $ok = @$function(imagecreatetruecolor(1, 1));
+
+        return false !== $ok && '' !== (string) ob_get_clean();
     }
 }

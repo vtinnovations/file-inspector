@@ -23,6 +23,11 @@ namespace Vtinnovations\FileInspector\Repository;
  * re-read under an exclusive lock, and rolled back together if the activated pair does not verify —
  * an installation must never end up with bytes and a seal that disagree.
  *
+ * Beside them it keeps the vendor's signed withdrawal notices — one per licence, named after a
+ * digest of the key they concern, never the key itself. They are the floor rollback protection
+ * compares against, so they deliberately survive both a replacement and a removal: a record
+ * restored from a backup that predates a withdrawal must not win the entitlement back.
+ *
  * The directory is private (`var/`), outside the document root, and no path here is ever derived
  * from request data.
  */
@@ -70,6 +75,41 @@ final class EditionRecordStore
         $seal = json_decode($raw, true);
 
         return \is_array($seal) ? $seal : null;
+    }
+
+    /**
+     * The signed withdrawal notice held for one licence, or null when none was ever delivered.
+     *
+     * Returned as the bytes it arrived as: its own signature is what makes it trustworthy, so it is
+     * re-proven on every read rather than believed because it is on disk.
+     */
+    public function readWithdrawal(string $licenseKey): ?string
+    {
+        return $this->read($this->withdrawalPath($licenseKey));
+    }
+
+    /** Stores one signed withdrawal notice verbatim, atomically. */
+    public function writeWithdrawal(string $licenseKey, string $bytes): bool
+    {
+        if (!$this->ensureDir()) {
+            return false;
+        }
+
+        $lock = $this->acquireLock();
+
+        if (null === $lock) {
+            return false;
+        }
+
+        $path   = $this->withdrawalPath($licenseKey);
+        $staged = $path . '.new';
+
+        try {
+            return $this->writeAtomicCandidate($staged, $bytes) && @rename($staged, $path);
+        } finally {
+            $this->drop([$staged]);
+            $this->releaseLock($lock);
+        }
     }
 
     /**
@@ -166,7 +206,13 @@ final class EditionRecordStore
         }
     }
 
-    /** Removes the record, its seal and any staged or backed-up remnant. */
+    /**
+     * Removes the record, its seal and any staged or backed-up remnant.
+     *
+     * The withdrawal notices are deliberately left in place. Removing the licence is an
+     * administrator's own housekeeping; it is not permission to forget that the vendor withdrew one,
+     * or "Remove Licence" followed by restoring a backup would be the way around a revocation.
+     */
     public function clear(): void
     {
         $lock = $this->acquireLock();
@@ -193,6 +239,18 @@ final class EditionRecordStore
     private function path(string $name): string
     {
         return $this->dir . '/' . $name . '.json';
+    }
+
+    /**
+     * One notice per licence, addressed by a truncated digest of its key.
+     *
+     * A digest rather than the key so nothing on disk carries it, and per licence rather than one
+     * shared file so a later withdrawal of a second licence cannot overwrite — and thereby
+     * forget — the first one's floor.
+     */
+    private function withdrawalPath(string $licenseKey): string
+    {
+        return $this->path('withdrawn-' . substr(hash('sha256', $licenseKey), 0, 32));
     }
 
     private function read(string $path): ?string

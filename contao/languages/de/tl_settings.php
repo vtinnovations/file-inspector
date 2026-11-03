@@ -46,6 +46,9 @@ $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_expired']    = 'Lizenz abgelauf
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_domain']     = 'Die Lizenz ist an keine hier konfigurierte Domain gebunden';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_no_domain']  = 'Für diese Installation ist keine Domain konfiguriert';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_no_anchors'] = 'Dieser Build kann Lizenzen nicht prüfen';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_withdrawn'] = 'Lizenz für diese Installation entzogen';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_lease']     = 'Lizenz muss erneut geprüft werden — „Lizenz aktualisieren“ wählen';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_moved_to']        = 'Jetzt freigegeben für';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_state_invalid']    = 'Keine gültige Lizenz';
 
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_msg_paid']         = 'Pro-Lizenz aktiv. Alle Funktionen sind freigeschaltet.';

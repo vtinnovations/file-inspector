@@ -137,7 +137,12 @@ final class DcaFileReferenceCollector implements NormalCollectorInterface
             return strtolower($value);
         }
 
-        if ($validator->isBinaryUuid($value)) {
+        // Any 16 bytes, not just what Validator::isBinaryUuid() accepts: that check demands
+        // version-1 bits, but old sites carry uuids mangled by charset conversions ("?" bytes)
+        // in tl_files *and* in the fields pointing at them. Rejecting those made the files
+        // they reference — layout stylesheets, typically — look unreferenced. A value that
+        // matches no file simply resolves to nothing.
+        if (16 === \strlen($value)) {
             return strtolower($stringUtil->binToUuid($value));
         }
 

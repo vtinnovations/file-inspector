@@ -122,6 +122,15 @@ class SettingsPanelListener
             $html .= $this->factLine($state, $labels);
         }
 
+        // Where the licence went. The vendor signs the remaining host set into the withdrawal for
+        // exactly this reason: the administrator looking at this screen is usually the person who
+        // moved it, and the answer is otherwise only visible at v-t.one.
+        if (EditionState::WITHDRAWN === $state->reason && [] !== $state->boundDomains) {
+            $html .= '<div class="tl_gray" style="font-size:12px;line-height:1.7">' . $this->escape(
+                $this->label($labels, 'fi_lic_moved_to', 'Now authorised for') . ': ' . implode(', ', $state->boundDomains),
+            ) . '</div>';
+        }
+
         if ([] === $this->hosts->configured()) {
             $html .= $this->headline('var(--red)', $this->label(
                 $labels,
@@ -266,6 +275,11 @@ class SettingsPanelListener
             EditionState::MISSING             => $this->label($labels, 'fi_lic_state_none', 'No active licence'),
             EditionState::REFRESH_REQUIRED    => $this->label($labels, 'fi_lic_state_refresh', 'Update required — choose "Update Licence"'),
             EditionState::EXPIRED             => $this->label($labels, 'fi_lic_state_expired', 'Licence expired'),
+            // Both mean the same thing to an administrator: the vendor has taken the licence off this
+            // installation. They differ only in whether the notice itself could be re-read here.
+            EditionState::WITHDRAWN,
+            EditionState::SUPERSEDED          => $this->label($labels, 'fi_lic_state_withdrawn', 'Licence withdrawn from this installation'),
+            EditionState::LEASE_EXPIRED       => $this->label($labels, 'fi_lic_state_lease', 'Licence must be re-checked — choose "Update Licence"'),
             EditionState::DOMAIN_MISMATCH     => $this->label($labels, 'fi_lic_state_domain', 'Licence is not bound to a domain configured here'),
             EditionState::NO_CONFIGURED_DOMAIN => $this->label($labels, 'fi_lic_state_no_domain', 'No domain is configured for this installation'),
             EditionState::NO_ANCHORS          => $this->label($labels, 'fi_lic_state_no_anchors', 'This build cannot verify licences'),

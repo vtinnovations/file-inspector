@@ -41,6 +41,9 @@ final class BinStore
 {
     private const TOKEN_BYTES = 16;
 
+    /** original_status of a file that a "replace" restore moved aside. */
+    public const STATUS_REPLACED = 'REPLACED';
+
     public function __construct(
         private readonly Connection $connection,
         private readonly DbafsGateway $dbafs,
@@ -183,8 +186,9 @@ final class BinStore
      * @param list<int>             $ids
      * @param array<int, string>    $decisions Entry id => 'replace' | 'skip' for conflicting entries.
      *                                         Missing entries default to 'skip' when they conflict.
+     * @param string                $operator  Recorded on the bin entry of any file a 'replace' displaces.
      */
-    public function restore(array $ids, array $decisions = []): RestoreResult
+    public function restore(array $ids, array $decisions = [], string $operator = 'system'): RestoreResult
     {
         $restored = 0;
         $skipped  = 0;
@@ -228,7 +232,7 @@ final class BinStore
             }
 
             try {
-                $this->performRestore($row, $binFile, $targetAbs, $conflict);
+                $this->performRestore($row, $binFile, $targetAbs, $conflict, $operator);
                 ++$restored;
             } catch (\Throwable $e) {
                 ++$failed;
@@ -291,9 +295,13 @@ final class BinStore
      * row. Bytes are moved before the DB is touched; if the reinsert fails the
      * bytes are moved back so the entry stays recoverable.
      *
+     * A file that "replace" overwrites is never unlinked: it is moved into the bin
+     * first (status {@see STATUS_REPLACED}), so choosing Replace by mistake can be
+     * undone. If the restore then fails, it is put back where it was.
+     *
      * @param array<string, mixed> $row
      */
-    private function performRestore(array $row, string $binFile, string $targetAbs, bool $replace): void
+    private function performRestore(array $row, string $binFile, string $targetAbs, bool $replace, string $operator): void
     {
         $parent = \dirname($targetAbs);
 
@@ -301,14 +309,43 @@ final class BinStore
             throw new \RuntimeException('Could not create the target directory for restore.');
         }
 
+        $displacedId = null;
+
         if (is_file($targetAbs)) {
             if (!$replace) {
                 throw new \RuntimeException('A file already exists at the target path.');
             }
 
-            @unlink($targetAbs);
+            $displacedId = $this->enqueue(
+                $this->dbafs->snapshot((string) $row['path']) ?? [],
+                $targetAbs,
+                (string) $row['path'],
+                (int) filesize($targetAbs),
+                bin2hex(random_bytes(8)),
+                $operator,
+                0,
+                self::STATUS_REPLACED,
+            );
         }
 
+        try {
+            $this->moveBackAndReinsert($row, $binFile, $targetAbs, $replace);
+        } catch (\Throwable $e) {
+            if (null !== $displacedId) {
+                $this->undoDisplacement($displacedId, $targetAbs);
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * The second half of {@see performRestore()}, once the target path is free.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function moveBackAndReinsert(array $row, string $binFile, string $targetAbs, bool $replace): void
+    {
         if (!$this->moveFile($binFile, $targetAbs)) {
             throw new \RuntimeException('Could not move the file back to its original path.');
         }
@@ -329,6 +366,8 @@ final class BinStore
 
         if (null !== $snapshot) {
             try {
+                // The original folder may have been deleted (or recreated with a new uuid) since.
+                $snapshot['pid'] = $this->dbafs->ensureParentFolders((string) $row['path'], $this->uploadPath);
                 $this->dbafs->reinsert($snapshot, $replace);
             } catch (\Throwable $e) {
                 // Undo the byte move so the entry remains restorable.
@@ -346,6 +385,23 @@ final class BinStore
 
         if (is_file($binFile)) {
             @unlink($binFile);
+        }
+    }
+
+    /**
+     * Put a file displaced by a failed "replace" back at its path and drop its bin entry. Its
+     * DBAFS row was never touched (only a successful reinsert removes it), so nothing else to undo.
+     */
+    private function undoDisplacement(int $id, string $targetAbs): void
+    {
+        $row = $this->fetchRow($id);
+
+        if (null === $row || is_file($targetAbs)) {
+            return; // never overwrite: the entry simply stays restorable from the bin
+        }
+
+        if ($this->moveFile($this->dir() . \DIRECTORY_SEPARATOR . (string) $row['bin_path'], $targetAbs)) {
+            $this->connection->delete('tl_fi_bin', ['id' => $id]);
         }
     }
 
