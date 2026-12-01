@@ -30,6 +30,11 @@ final class DbafsGatewayTest extends TestCase
 
         // Mirror the shape of Contao's tl_files: uuid/pid are binary (BLOB here so the
         // gateway's schema introspection classifies them as binary columns).
+        //
+        // meta is the one deliberate divergence. Contao declares it "blob NULL", which the gateway
+        // would therefore hex-encode like any other binary column; it is TEXT here so this test can
+        // assert that a non-binary column survives a snapshot untouched. What a real blob meta does
+        // on the round trip is covered by uuid and pid.
         $this->connection->executeStatement(
             'CREATE TABLE tl_files (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -41,7 +46,7 @@ final class DbafsGatewayTest extends TestCase
                 extension TEXT,
                 hash TEXT,
                 tstamp INTEGER,
-                meta BLOB,
+                meta TEXT,
                 importantPartX REAL
             )'
         );

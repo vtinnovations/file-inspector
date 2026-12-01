@@ -23,6 +23,9 @@ $GLOBALS['TL_LANG']['tl_settings']['fi_license_panel']  = ['File Inspector', 'Ac
 
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_key_stored']       = 'Key';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_package']          = 'Package';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_pkg_free']         = 'Free';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_pkg_pro']          = 'Pro';
+$GLOBALS['TL_LANG']['tl_settings']['fi_lic_pkg_demo']         = 'Demo';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_from']             = 'Valid from';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_expires']          = 'Valid until';
 $GLOBALS['TL_LANG']['tl_settings']['fi_lic_verified']         = 'Last verified';

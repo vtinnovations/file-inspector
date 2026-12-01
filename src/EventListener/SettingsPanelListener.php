@@ -152,13 +152,44 @@ class SettingsPanelListener
     {
         $parts = [
             $this->label($labels, 'fi_lic_key_stored', 'Key') . ': ' . $this->maskedKey(),
-            $this->label($labels, 'fi_lic_package', 'Package') . ': ' . strtoupper($state->package),
+            $this->label($labels, 'fi_lic_package', 'Package') . ': ' . $this->packageLabel($state, $labels),
             $this->label($labels, 'fi_lic_from', 'Valid from') . ': ' . $this->from($state),
             $this->label($labels, 'fi_lic_expires', 'Valid until') . ': ' . $this->expiry($state, $labels),
             $this->label($labels, 'fi_lic_verified', 'Last verified') . ': ' . $this->verifiedAt($labels),
         ];
 
         return '<div class="tl_gray" style="font-size:12px;line-height:1.7">' . $this->escape(implode(' · ', $parts)) . '</div>';
+    }
+
+    /**
+     * The package as one of exactly three words: Free, Pro or Demo.
+     *
+     * Display only — it answers "what did this customer buy", never "what may this installation do",
+     * which stays with {@see EditionState::isPaid()} and the entitlement boundaries alone. The
+     * signed demo marker wins, because a demo is a time-limited Pro and arrives on the paid package
+     * code: the package string on its own cannot tell the two apart. Nothing else may stand in for
+     * it — not the term, not `lifetime`, not a near expiry. The term is not the package, and the
+     * "valid until" row already states it.
+     *
+     * The one thing below the demo marker that does move the label is the signed Free fallback: a
+     * lapsed Pro whose paid capabilities are locked is running as Free, so Free is what it says.
+     *
+     * Translated strings are rendered as written, never uppercased: that mangles non-ASCII locales
+     * and shouts in German.
+     *
+     * @param array<string, mixed> $labels
+     */
+    private function packageLabel(EditionState $state, array $labels): string
+    {
+        if ($state->isDemo || 'demo' === $state->package) {
+            return $this->label($labels, 'fi_lic_pkg_demo', 'Demo');
+        }
+
+        // Anything that is not the paid code reads as Free, including a package this build has never
+        // heard of: claiming less than the record says is the safe direction to be wrong in.
+        return 'pro' === $state->package && !$state->expiredFallback
+            ? $this->label($labels, 'fi_lic_pkg_pro', 'Pro')
+            : $this->label($labels, 'fi_lic_pkg_free', 'Free');
     }
 
     /** A `div` rather than a `p`, so the backend's own paragraph spacing cannot push it around. */

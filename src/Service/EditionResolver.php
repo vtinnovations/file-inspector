@@ -308,6 +308,7 @@ final class EditionResolver
                     false,
                     true,
                     true,
+                    $this->isDemo($payload),
                 );
             }
 
@@ -325,7 +326,24 @@ final class EditionResolver
             $maxDomains,
             true === ($payload['license_lifetime'] ?? false),
             true === ($payload['free_available'] ?? false),
+            isDemo: $this->isDemo($payload),
         );
+    }
+
+    /**
+     * The signed demo marker, carried through for display only.
+     *
+     * The vendor writes it only when the licence is a demo, and then only as `true`; a non-demo
+     * record simply does not carry the key, and neither does the free package a lapsed paid licence
+     * is re-issued on. So absence is "not a demo", permanently — nothing is required, nothing is
+     * rejected for carrying it or for lacking it, and anything that is not boolean `true` reads as
+     * false. A demo is a time-limited Pro: this changes no tier, no term and no entitlement.
+     *
+     * @param array<string, mixed> $payload
+     */
+    private function isDemo(array $payload): bool
+    {
+        return true === ($payload['license_is_demo'] ?? false);
     }
 
     /**
